@@ -330,6 +330,12 @@ def runtime_command(
         "--viss-cert", str(certificate),
         "--viss-key", str(private_key),
     ]
+    if "vision_camera_source_id" in runtime:
+        from uuid import UUID
+        identity = runtime["vision_camera_source_id"]
+        if type(identity) is not str or str(UUID(identity)) != identity:
+            raise ValueError("invalid Vision camera Source identity")
+        command.extend(["--vision-camera-source-id", identity])
     if visual and runtime["chase_camera"]:
         command.extend(
             [

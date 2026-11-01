@@ -85,6 +85,9 @@ public:
       throw std::invalid_argument(
           "exactly one VISS development or strict profile is required");
     }
+    if (config_.vision_camera && !config_.strict_client_authentication) {
+      throw std::invalid_argument("Vision camera requires the strict Source profile");
+    }
     if (config_.development_profile) {
       if (config_.bind_address != "127.0.0.1" &&
           config_.bind_address != "::1") {
@@ -100,8 +103,8 @@ public:
       throw std::invalid_argument(
           "strict VISS client trust and assignment state are required");
     }
-    config_.max_clients =
-        std::min(config_.max_clients, kStrictMaximumRoleConnections);
+    config_.max_clients = std::min(config_.max_clients, kStrictMaximumRoleConnections)
+                         + (config_.vision_camera ? 1 : 0);
     assignment_state_ = std::make_unique<VissAssignmentState>(
         *config_.initial_assignment_generation,
         config_.engineering_dashboard_certificate_sha256,
@@ -274,6 +277,7 @@ private:
       if (!accepted_ || finished_) {
         return;
       }
+      if (media_) { PollMedia(); return; }
       const auto before = protocol_.metrics();
       const auto events = protocol_.CollectDueSubscriptionEvents(signal_store_);
       const auto after = protocol_.metrics();
@@ -305,16 +309,9 @@ private:
         Finish();
         return;
       }
-      const auto access =
-          owner_.AuthorizePeer(websocket_.next_layer().native_handle());
-      if (!access.has_value()) {
-        ++owner_.rejected_connections_;
-        Finish();
-        return;
-      }
-      access_ = *access;
-      protocol_ = VissSessionProtocol(config_.protocol_limits, *access_, owner_.advisory_);
-      http::async_read(websocket_.next_layer(), input_buffer_, upgrade_request_,
+      request_parser_.header_limit(8192);
+      request_parser_.body_limit(0);
+      http::async_read(websocket_.next_layer(), input_buffer_, request_parser_,
                        [self = shared_from_this()](
                            boost::system::error_code read_error, std::size_t) {
                          self->OnUpgradeRequest(read_error);
@@ -327,6 +324,22 @@ private:
         Finish();
         return;
       }
+      upgrade_request_ = request_parser_.release();
+      const bool camera_path = upgrade_request_.target() == kVisionCameraPath;
+      if (camera_path && (!config_.vision_camera ||
+          upgrade_request_.method()!=http::verb::get || websocket::is_upgrade(upgrade_request_) ||
+          !upgrade_request_.body().empty() || input_buffer_.size()!=0)) {
+        RejectUpgrade(http::status::not_found);return;
+      }
+      const auto access=owner_.AuthorizePeer(websocket_.next_layer().native_handle(),camera_path);
+      if(!access){RejectUpgrade(http::status::forbidden);return;}
+      access_=*access;
+      if(camera_path){
+        media_=true;
+        try { StartMedia(); } catch(const std::exception &) { Finish(); }
+        return;
+      }
+      protocol_=VissSessionProtocol(config_.protocol_limits,*access_,owner_.advisory_);
       const auto offered =
           upgrade_request_[http::field::sec_websocket_protocol];
       if (!websocket::is_upgrade(upgrade_request_) ||
@@ -350,19 +363,54 @@ private:
           });
     }
 
-    void RejectUpgrade() {
+    void RejectUpgrade(http::status status=http::status::bad_request) {
       ++owner_.rejected_connections_;
-      rejection_.emplace(http::status::bad_request, upgrade_request_.version());
+      rejection_.emplace(status, upgrade_request_.version());
       rejection_->set(http::field::server, "carla-ego-runtime");
       rejection_->set(http::field::content_type, "text/plain");
       rejection_->keep_alive(false);
-      rejection_->body() = "WebSocket subprotocol VISSv3 is required\n";
+      rejection_->body() = "Gateway request rejected\n";
       rejection_->prepare_payload();
       http::async_write(
           websocket_.next_layer(), *rejection_,
           [self = shared_from_this()](boost::system::error_code, std::size_t) {
             self->Finish();
           });
+    }
+
+    void StartMedia() {
+      const auto binding=config_.vision_camera->Open(access_->assignment_generation,owner_.LatestFrame());
+      media_header_="HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=aos-front-v1\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\nX-Aos-Camera-Binding: "+binding+"\r\n\r\n";
+      media_activity_=std::chrono::steady_clock::now();
+      beast::get_lowest_layer(websocket_).expires_after(std::chrono::seconds(2));
+      asio::async_write(websocket_.next_layer(),asio::buffer(media_header_),
+        [self=shared_from_this()](boost::system::error_code error,std::size_t){
+          if(error){self->Finish();return;}
+          if(self->finished_)return;
+          self->accepted_=true;++self->owner_.accepted_connections_;++self->owner_.active_connections_;
+          self->PollMedia();self->SchedulePoll();
+        });
+    }
+
+    void PollMedia() {
+      if(finished_ || media_writing_)return;
+      if(!config_.vision_camera->active() ||
+          std::chrono::steady_clock::now()-media_activity_>std::chrono::seconds(2)){Stop();return;}
+      media_frame_=config_.vision_camera->Latest(media_last_frame_);
+      if(!media_frame_)return;
+      media_part_="--aos-front-v1\r\nContent-Type: image/jpeg\r\nContent-Length: "+std::to_string(media_frame_->jpeg.size())+
+        "\r\nX-Aos-Camera-Metadata: "+media_frame_->metadata+"\r\n\r\n";
+      media_writing_=true;
+      beast::get_lowest_layer(websocket_).expires_after(std::chrono::seconds(2));
+      const std::array<asio::const_buffer,3> buffers{asio::buffer(media_part_),asio::buffer(media_frame_->jpeg),asio::buffer("\r\n",2)};
+      asio::async_write(websocket_.next_layer(),buffers,
+        [self=shared_from_this()](boost::system::error_code error,std::size_t){
+          self->media_writing_=false;
+          if(error){self->Finish();return;}
+          self->media_last_frame_=self->media_frame_->frame;self->media_frame_.reset();
+          self->media_activity_=std::chrono::steady_clock::now();
+        });
     }
 
     void OnWebSocketAccept(boost::system::error_code error) {
@@ -481,14 +529,16 @@ private:
         --owner_.active_connections_;
       }
       if (access_.has_value()) {
-        owner_.ReleaseRole(access_->role);
+        owner_.ReleaseRole(access_->role,media_);
       }
+      if(media_ && config_.vision_camera)config_.vision_camera->Close();
       owner_.Remove(shared_from_this());
     }
 
     websocket::stream<beast::ssl_stream<beast::tcp_stream>> websocket_;
     beast::flat_buffer input_buffer_;
     http::request<http::string_body> upgrade_request_;
+    http::request_parser<http::string_body> request_parser_;
     std::optional<http::response<http::string_body>> rejection_;
     asio::steady_timer timer_;
     const LatestVssSignalStore &signal_store_;
@@ -499,6 +549,12 @@ private:
     std::deque<OutboundMessage> outbound_;
     bool accepted_ = false;
     bool finished_ = false;
+    bool media_ = false;
+    bool media_writing_ = false;
+    std::uint64_t media_last_frame_ = 0;
+    std::string media_header_,media_part_;
+    std::shared_ptr<const VisionJpegFrame> media_frame_;
+    std::chrono::steady_clock::time_point media_activity_;
   };
 
   static void ThrowOnError(const boost::system::error_code &error,
@@ -508,8 +564,9 @@ private:
     }
   }
 
-  std::optional<VissSessionAccess> AuthorizePeer(SSL *ssl_handle) {
+  std::optional<VissSessionAccess> AuthorizePeer(SSL *ssl_handle,bool media=false) {
     if (!config_.strict_client_authentication) {
+      if(media)return std::nullopt;
       return VissSessionAccess{};
     }
     std::unique_ptr<X509, decltype(&X509_free)> certificate(
@@ -526,6 +583,10 @@ private:
       return std::nullopt;
     }
     const auto index = RoleIndex(access->role);
+    if(media){
+      if(!config_.vision_camera || access->role!=VissClientRole::SelectedPlatformUnit || active_media_!=0)return std::nullopt;
+      ++active_media_;return access;
+    }
     if (index >= active_roles_.size() || active_roles_[index] != 0 ||
         ActiveStrictRoles() >= kStrictMaximumRoleConnections) {
       return std::nullopt;
@@ -534,7 +595,8 @@ private:
     return access;
   }
 
-  void ReleaseRole(VissClientRole role) {
+  void ReleaseRole(VissClientRole role,bool media=false) {
+    if(media){if(active_media_>0)--active_media_;return;}
     if (!config_.strict_client_authentication) {
       return;
     }
@@ -553,7 +615,7 @@ private:
   }
 
   VissActiveRoleCounts ActiveRoleCounts() const {
-    return {active_roles_[RoleIndex(VissClientRole::SelectedPlatformUnit)],
+    return {active_roles_[RoleIndex(VissClientRole::SelectedPlatformUnit)]+active_media_,
             active_roles_[RoleIndex(VissClientRole::PlatformUpdateRuntime)],
             active_roles_[RoleIndex(VissClientRole::EngineeringDashboard)],
             active_roles_[RoleIndex(VissClientRole::QualificationClient)]};
@@ -569,6 +631,7 @@ private:
       return;
     }
     advisory_->ResetAssignment();
+    if(config_.vision_camera)config_.vision_camera->Close();
     const auto sessions = sessions_;
     for (const auto &session : sessions) {
       if (session->selected_bound()) {
@@ -616,6 +679,7 @@ private:
   std::unique_ptr<VissAssignmentState> assignment_state_;
   std::unique_ptr<VissAssignmentControl> assignment_control_;
   std::array<std::uint64_t, 5> active_roles_{};
+  std::uint64_t active_media_=0;
   std::atomic<bool> running_{false};
   std::atomic<std::uint16_t> bound_port_{0};
   std::atomic<std::uint64_t> accepted_connections_{0};

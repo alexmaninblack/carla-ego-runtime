@@ -88,6 +88,8 @@ if(CARLA_EGO_WITH_VISS)
     src/viss_assignment_control.cpp
     src/viss_protocol.cpp
     src/viss_server.cpp
+    src/vision_camera.cpp
+    src/vision_capture.cpp
   )
   target_compile_features(carla-ego-runtime-viss PUBLIC cxx_std_20)
   target_include_directories(
@@ -113,6 +115,11 @@ if(CARLA_EGO_WITH_VISS)
   )
   target_link_libraries(carla-ego-runtime PRIVATE carla-ego-runtime-viss)
   target_compile_definitions(carla-ego-runtime PRIVATE CARLA_EGO_WITH_VISS=1)
+  if(APPLE)
+    target_sources(carla-ego-runtime-viss PRIVATE src/vision_jpeg_apple.cpp)
+    target_link_libraries(carla-ego-runtime-viss PUBLIC "-framework CoreFoundation" "-framework CoreGraphics" "-framework ImageIO")
+    target_compile_definitions(carla-ego-runtime-viss PUBLIC CARLA_EGO_VISION_JPEG_APPLE=1)
+  endif()
 
   add_executable(carla-viss-client src/viss_client.cpp)
   target_compile_features(carla-viss-client PRIVATE cxx_std_20)
@@ -189,6 +196,12 @@ if(BUILD_TESTING)
   add_test(NAME chase_camera COMMAND chase-camera-test)
 
   if(CARLA_EGO_WITH_VISS)
+    add_executable(vision-camera-test tests/vision_camera_test.cpp)
+    target_link_libraries(vision-camera-test PRIVATE carla-ego-runtime-viss)
+    target_include_directories(vision-camera-test PRIVATE "${CARLA_EGO_BOOST_INCLUDE_DIR}")
+    carla_ego_enable_warnings(vision-camera-test)
+    add_test(NAME vision_camera COMMAND vision-camera-test)
+    set_tests_properties(vision_camera PROPERTIES TIMEOUT 15)
     add_executable(qm-advisory-test tests/qm_advisory_test.cpp)
     target_link_libraries(qm-advisory-test PRIVATE carla-ego-runtime-viss)
     target_include_directories(qm-advisory-test PRIVATE "${CARLA_EGO_BOOST_INCLUDE_DIR}")

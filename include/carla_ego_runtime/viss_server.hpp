@@ -1,6 +1,7 @@
 #pragma once
 
 #include "carla_ego_runtime/viss_protocol.hpp"
+#include "carla_ego_runtime/vision_camera.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -25,6 +26,8 @@ struct VissServerConfig {
   std::optional<std::string> qualification_certificate_sha256;
   std::size_t max_clients = 8;
   std::size_t max_pending_messages_per_client = 8;
+  // Null on Main. Only the closed Vision Source launcher enables media.
+  std::shared_ptr<VisionCameraFrames> vision_camera;
   VissProtocolLimits protocol_limits;
 };
 

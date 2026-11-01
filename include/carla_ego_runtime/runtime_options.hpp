@@ -36,6 +36,7 @@ struct RuntimeOptions {
   std::optional<std::string> viss_qualification_certificate_sha256;
   std::string control_facts_socket_file;
   std::string simulator_run_id;
+  std::string vision_camera_source_id;
   std::size_t viss_max_clients = 8;
   std::size_t viss_max_subscriptions_per_client = 16;
   std::size_t viss_max_pending_messages_per_client = 8;

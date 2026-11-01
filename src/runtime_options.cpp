@@ -56,6 +56,16 @@ bool IsCanonicalSha256(std::string_view value) {
          });
 }
 
+bool IsCanonicalSourceId(std::string_view value) {
+  if (value.size() != 36) return false;
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (value[i] != '-') return false;
+    } else if (!((value[i] >= '0' && value[i] <= '9') || (value[i] >= 'a' && value[i] <= 'f'))) return false;
+  }
+  return true;
+}
+
 double ParsePositiveDouble(const std::string &text, std::string_view option) {
   std::size_t consumed = 0;
   double value = 0.0;
@@ -175,6 +185,10 @@ ParsedCommandLine ParseCommandLine(const std::vector<std::string> &arguments) {
         throw std::invalid_argument(
             "--gnss-max-age-seconds must be no greater than 60.0");
       }
+    } else if (argument == "--vision-camera-source-id") {
+      result.options.vision_camera_source_id = RequireValue(arguments, index);
+      if (!IsCanonicalSourceId(result.options.vision_camera_source_id))
+        throw std::invalid_argument("invalid Vision Source identity");
     } else if (argument == "--viss") {
       result.options.viss_enabled = true;
     } else if (argument == "--viss-bind-address") {
@@ -328,6 +342,9 @@ ParsedCommandLine ParseCommandLine(const std::vector<std::string> &arguments) {
     throw std::invalid_argument("choose exactly one of --viss-development and "
                                 "--viss-strict-client-auth");
   }
+  if (!result.options.vision_camera_source_id.empty() &&
+      (!result.options.viss_enabled || !result.options.viss_strict_client_authentication))
+    throw std::invalid_argument("Vision camera requires the strict Source profile");
   if (result.options.viss_development_profile && !result.options.viss_enabled) {
     throw std::invalid_argument("--viss-development requires --viss");
   }
@@ -398,6 +415,9 @@ Options:
       --fixed-delta-seconds S   Synchronous simulation step (default: 0.05)
       --real-time               Pace owned ticks against the wall clock
       --autopilot               Drive the ego vehicle with Traffic Manager
+      --vision-camera-source-id UUID
+                                Enable the fixed Vision-only camera media scope
+                                (strict enrolled Source only; no motion access)
       --chase-camera            Follow the ego vehicle with the spectator
       --chase-camera-response N Camera smoothing response (default: 10;
                                 lower values are smoother but add more lag)

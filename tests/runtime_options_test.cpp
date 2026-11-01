@@ -47,6 +47,10 @@ int main() {
         "default GNSS freshness threshold");
   Check(defaults.options.log_every_frames == 1, "log every frame by default");
   Check(!defaults.options.viss_enabled, "VISS endpoint disabled by default");
+  Check(defaults.options.vision_camera_source_id.empty(), "camera media absent from default/Main");
+  CheckThrows([] { ParseCommandLine({"--vision-camera-source-id", "11111111-2222-4333-8444-555555555555"}); },
+              "camera media requires enrolled strict Source");
+  CheckThrows([] { ParseCommandLine({"--vision-camera-source-id", "BAD"}); }, "camera Source ID must be canonical");
   Check(defaults.options.viss_bind_address == "127.0.0.1",
         "default VISS bind address is loopback");
   Check(defaults.options.viss_port == 6443, "default VISS port");

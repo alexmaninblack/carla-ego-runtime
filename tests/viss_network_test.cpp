@@ -363,6 +363,47 @@ bool ConnectionRejected(std::uint16_t port,
   }
 }
 
+// Plain bounded HTTP over the same authenticated TLS listener, not WebSocket.
+class MediaClient {
+public:
+  MediaClient(std::uint16_t port, const std::filesystem::path &ca, const PemIdentity &identity,
+              std::string target = carla_ego_runtime::kVisionCameraPath)
+      : context_(ssl::context::tls_client), stream_(io_, context_) {
+    context_.set_verify_mode(ssl::verify_peer); context_.load_verify_file(ca.string());
+    context_.use_certificate_chain_file(identity.certificate.string());
+    context_.use_private_key_file(identity.private_key.string(), ssl::context::pem);
+    // Context must be configured before constructing the real SSL object.
+    SSL_set_verify(stream_.native_handle(), SSL_VERIFY_PEER, nullptr);
+    if (SSL_use_certificate_chain_file(stream_.native_handle(),identity.certificate.c_str())!=1 ||
+        SSL_use_PrivateKey_file(stream_.native_handle(),identity.private_key.c_str(),SSL_FILETYPE_PEM)!=1)
+      throw std::runtime_error("fixture identity unavailable");
+    beast::get_lowest_layer(stream_).connect(tcp::endpoint(asio::ip::make_address("127.0.0.1"),port));
+    stream_.set_verify_callback(ssl::host_name_verification("localhost"));
+    stream_.handshake(ssl::stream_base::client);
+    const auto request="GET "+target+" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    asio::write(stream_,asio::buffer(request)); header=Headers();
+  }
+  ~MediaClient() { Close(); }
+  void Close() { boost::system::error_code ignored; beast::get_lowest_layer(stream_).socket().close(ignored); }
+  std::string Headers() {
+    const auto n=asio::read_until(stream_,asio::dynamic_buffer(buffer_,8192),"\r\n\r\n");
+    auto out=buffer_.substr(0,n);buffer_.erase(0,n);return out;
+  }
+  std::string Body(std::size_t size) {
+    if(buffer_.size()<size)asio::read(stream_,asio::dynamic_buffer(buffer_,4194306),asio::transfer_exactly(size-buffer_.size()));
+    auto out=buffer_.substr(0,size);buffer_.erase(0,size);return out;
+  }
+  std::string header;
+private:
+  asio::io_context io_; ssl::context context_; beast::ssl_stream<beast::tcp_stream> stream_; std::string buffer_;
+};
+
+bool MediaRejected(std::uint16_t port,const std::filesystem::path &ca,const PemIdentity &identity,
+                   std::string path=carla_ego_runtime::kVisionCameraPath) {
+  try { MediaClient client(port,ca,identity,std::move(path));return !client.header.starts_with("HTTP/1.1 200 OK\r\n"); }
+  catch(const std::exception &) { return true; }
+}
+
 json::object ParseObject(const std::string &payload) {
   boost::system::error_code error;
   auto parsed = json::parse(payload, error);
@@ -509,6 +550,7 @@ int main() {
     config.qualification_certificate_sha256 = qualification.fingerprint;
     config.max_clients = 4;
     config.max_pending_messages_per_client = 2;
+    config.vision_camera = std::make_shared<carla_ego_runtime::VisionCameraFrames>(unit1);
     carla_ego_runtime::VissServer server(store, config);
     server.Start();
     Check(server.bound_port() != 0, "strict server binds ephemeral TLS port");
@@ -541,6 +583,16 @@ int main() {
     Check(StringAt(assignment, "result") == "ACCEPTED",
           "first Unit assignment accepted");
 
+    for (const auto &denied : {dashboard,qualification,runtime1,selected2})
+      Check(MediaRejected(server.bound_port(),pki.ca_file(),denied),"camera denies all non-selected identities/roles");
+    Check(MediaRejected(server.bound_port(),pki.ca_file(),selected1,std::string(carla_ego_runtime::kVisionCameraPath)+"?quality=1"),"camera query rejected");
+    MediaClient media(server.bound_port(),pki.ca_file(),selected1);
+    Check(media.header.starts_with("HTTP/1.1 200 OK\r\n") &&
+          media.header.find("boundary=aos-front-v1")!=std::string::npos &&
+          media.header.find("\"assignmentGeneration\":1")!=std::string::npos,"media binds authenticated Source/generation");
+    Check(MediaRejected(server.bound_port(),pki.ca_file(),selected1),"one independent media slot");
+    const auto media_epoch=config.vision_camera->epoch();
+
     Client dashboard_client(server.bound_port(), pki.ca_file(), dashboard);
     Check(dashboard_client.tls_version() == "TLSv1.2" ||
               dashboard_client.tls_version() == "TLSv1.3",
@@ -549,6 +601,12 @@ int main() {
                                 qualification);
     Client selected_client(server.bound_port(), pki.ca_file(), selected1);
     Client runtime_client(server.bound_port(), pki.ca_file(), runtime1);
+    Check(config.vision_camera->Publish(2,100000000,100000000,"jpeg",media_epoch),"post-selection live frame admitted");
+    const auto part=media.Headers();
+    Check(part.starts_with("--aos-front-v1\r\n") && part.find("Content-Length: 4\r\n")!=std::string::npos &&
+          part.find("\"frame\":2")!=std::string::npos && media.Body(6)=="jpeg\r\n","multipart preserves metadata and exact payload");
+    const auto counts=ParseObject(AssignmentRequest(pki.assignment_socket(),R"({"schemaVersion":1,"action":"status","requestId":"media-counts"})"));
+    Check(counts.at("activeRoleCounts").as_object().at("selectedPlatformUnit")==2,"Source quiescence counts media plus telemetry");
 
     Check(
         IsUnavailable(selected_client.Request(
@@ -616,6 +674,10 @@ int main() {
                                                DetachRequest(1, unit1, node1)));
     Check(StringAt(assignment, "result") == "ACCEPTED",
           "explicit detach accepted");
+    Check(!config.vision_camera->active(),"detach clears media before acknowledgement");
+    bool media_closed=false;
+    try { media.Headers(); } catch(const std::exception &) { media_closed=true; }
+    Check(media_closed && MediaRejected(server.bound_port(),pki.ca_file(),selected1),"detach closes old media and rejects reconnect");
     std::this_thread::sleep_for(30ms);
     bool old_selected_closed = false;
     try {
@@ -675,6 +737,10 @@ int main() {
     dashboard_client.Close();
     std::this_thread::sleep_for(30ms);
     server.Stop();
+    config.vision_camera.reset();
+    carla_ego_runtime::VissServer main_server(store,config);main_server.Start();
+    Check(MediaRejected(main_server.bound_port(),pki.ca_file(),dashboard),"Main has no camera endpoint");
+    main_server.Stop();
     const auto metrics = server.metrics();
     Check(metrics.accepted_connections >= 7,
           "accepted metric includes valid strict role sessions");

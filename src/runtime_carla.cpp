@@ -6,6 +6,7 @@
 #include "carla_ego_runtime/vss.hpp"
 #if defined(CARLA_EGO_WITH_VISS)
 #include "carla_ego_runtime/viss_server.hpp"
+#include "carla_ego_runtime/vision_capture.hpp"
 #endif
 
 #include <carla/client/Actor.h>
@@ -26,6 +27,7 @@
 #include <carla/rpc/Command.h>
 #include <carla/sensor/SensorData.h>
 #include <carla/sensor/data/GnssMeasurement.h>
+#include <carla/sensor/data/Image.h>
 #include <carla/trafficmanager/TrafficManager.h>
 
 #include <algorithm>
@@ -212,7 +214,7 @@ public:
     const auto actor_id = sensor_->GetId();
     const bool destroyed = !sensor_->IsAlive() || sensor_->Destroy();
     if (destroyed) {
-      std::cout << "Destroyed runtime-owned GNSS sensor id=" << actor_id
+      std::cout << "Destroyed runtime-owned sensor id=" << actor_id
                 << '\n';
       sensor_.reset();
     }
@@ -223,14 +225,14 @@ private:
   void DestroyNoThrow() noexcept {
     try {
       if (!Destroy()) {
-        std::cerr << "Failed to destroy runtime-owned GNSS sensor\n";
+        std::cerr << "Failed to destroy runtime-owned sensor\n";
       }
     } catch (const std::exception &error) {
-      std::cerr << "Failed to destroy runtime-owned GNSS sensor: "
+      std::cerr << "Failed to destroy runtime-owned sensor: "
                 << error.what() << '\n';
     } catch (...) {
       std::cerr
-          << "Failed to destroy runtime-owned GNSS sensor: unknown error\n";
+          << "Failed to destroy runtime-owned sensor: unknown error\n";
     }
   }
 
@@ -633,6 +635,43 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
             << " s, actor id=" << gnss_sensor->GetId() << ")\n";
   LatestVssSignalStore signal_store;
 #if defined(CARLA_EGO_WITH_VISS)
+  std::shared_ptr<VisionCameraFrames> camera_frames;
+  std::shared_ptr<VisionCapture> camera_capture;
+  std::unique_ptr<OwnedSensorGuard> camera_guard;
+  if (!options.vision_camera_source_id.empty()) {
+#if defined(CARLA_EGO_VISION_JPEG_APPLE)
+    if (!options.viss_enabled || !options.viss_strict_client_authentication)
+      throw std::invalid_argument("Vision camera requires the strict Source profile");
+    camera_frames = std::make_shared<VisionCameraFrames>(options.vision_camera_source_id);
+    camera_capture = std::make_shared<VisionCapture>(camera_frames, EncodeVisionJpeg);
+    const auto blueprints = world.GetBlueprintLibrary();
+    const auto *definition = blueprints ? blueprints->Find("sensor.camera.rgb") : nullptr;
+    if (!definition) throw std::runtime_error("CAMERA_BLUEPRINT_UNAVAILABLE");
+    auto blueprint = *definition;
+    for (const auto &[name, value] : std::array<std::pair<const char *, const char *>, 4>{{
+        {"image_size_x", "1280"}, {"image_size_y", "720"}, {"fov", "50"}, {"sensor_tick", "0.1"}}}) {
+      if (!blueprint.ContainsAttribute(name)) throw std::runtime_error("CAMERA_PROFILE_UNAVAILABLE");
+      blueprint.SetAttribute(name, value);
+    }
+    auto actor = world.SpawnActor(blueprint, carla::geom::Transform{
+        carla::geom::Location{1.6f, 0.0f, 1.5f}, carla::geom::Rotation{0.0f, 0.0f, 0.0f}},
+        vehicle.get(), carla::rpc::AttachmentType::Rigid);
+    auto sensor = std::dynamic_pointer_cast<cc::Sensor>(actor);
+    if (!sensor) { actor->Destroy(); throw std::runtime_error("CAMERA_SENSOR_INVALID"); }
+    camera_guard = std::make_unique<OwnedSensorGuard>(sensor);
+    sensor->Listen([weak = std::weak_ptr<VisionCapture>(camera_capture)](carla::SharedPtr<carla::sensor::SensorData> data) {
+      const auto capture = weak.lock();
+      const auto image = std::dynamic_pointer_cast<carla::sensor::data::Image>(data);
+      if (!capture || !image || image->GetWidth() != 1280 || image->GetHeight() != 720 ||
+          image->size() != 1280 * 720 || std::abs(image->GetFOVAngle() - 50.0) > 0.01) return;
+      capture->Image(image->GetFrame(), image->GetTimestamp(), std::string(
+          reinterpret_cast<const char *>(image->data()), image->size() * sizeof(carla::sensor::data::Color)));
+    });
+    std::cout << "Vision front camera: fixed 720p/FOV50/JPEG85; latest-only, no tick authority\n";
+#else
+    throw std::runtime_error("CAMERA_ENCODER_UNAVAILABLE");
+#endif
+  }
   std::unique_ptr<VissServer> viss_server;
   if (options.viss_enabled) {
     VissServerConfig config;
@@ -652,6 +691,7 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
     config.qualification_certificate_sha256 =
         options.viss_qualification_certificate_sha256;
     config.max_clients = options.viss_max_clients;
+    config.vision_camera = camera_frames;
     config.max_pending_messages_per_client =
         options.viss_max_pending_messages_per_client;
     config.protocol_limits.max_subscriptions =
@@ -686,6 +726,9 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
     // Simulation elapsed time is frame identity, not a UTC freshness clock.
     const auto acquired_at = std::chrono::system_clock::now();
     const double simulation_time_s = snapshot.GetTimestamp().elapsed_seconds;
+#if defined(CARLA_EGO_WITH_VISS)
+    if (camera_capture) camera_capture->Snapshot(snapshot.GetFrame(), simulation_time_s);
+#endif
     if (chase_camera) {
       const auto actor_snapshot = snapshot.Find(vehicle->GetId());
       if (!actor_snapshot.has_value()) {
@@ -754,6 +797,8 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
               << " expired=" << diagnostics.expired_records << '\n';
   }
 #if defined(CARLA_EGO_WITH_VISS)
+  if (camera_guard && !camera_guard->Destroy()) throw std::runtime_error("CAMERA_SENSOR_CLEANUP_FAILED");
+  if (camera_capture) camera_capture->Stop();
   if (viss_server) {
     viss_server->Stop();
     const auto metrics = viss_server->metrics();
