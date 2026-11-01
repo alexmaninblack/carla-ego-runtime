@@ -336,6 +336,10 @@ def runtime_command(
         if type(identity) is not str or str(UUID(identity)) != identity:
             raise ValueError("invalid Vision camera Source identity")
         command.extend(["--vision-camera-source-id", identity])
+    if 'vision_exchange_scopes' in runtime:
+        if runtime['vision_exchange_scopes']!=['vision-context-read','vision-assessment-publish'] or 'vision_camera_source_id' not in runtime:
+            raise ValueError('invalid explicit Vision exchange scopes')
+        command.extend(['--vision-context-read','--vision-assessment-publish'])
     if visual and runtime["chase_camera"]:
         command.extend(
             [

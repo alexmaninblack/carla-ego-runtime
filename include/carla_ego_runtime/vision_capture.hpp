@@ -21,8 +21,8 @@ public:
   ~VisionCapture();
   VisionCapture(const VisionCapture &) = delete;
   VisionCapture &operator=(const VisionCapture &) = delete;
-  void Snapshot(std::uint64_t frame, double simulation_seconds);
-  void Image(std::uint64_t frame, double sensor_seconds, std::string bgra);
+  void Snapshot(std::uint64_t frame, double simulation_seconds,VisionGroundFrame ground={});
+  void Image(std::uint64_t frame, double sensor_seconds, std::string bgra,VisionMatrix4 camera={});
   void Stop();
 
 private:
@@ -31,13 +31,15 @@ private:
     std::int64_t sensor_ns;
     std::string epoch, bgra;
     std::chrono::steady_clock::time_point acquired;
+    VisionMatrix4 camera;
   };
   void Work();
   std::shared_ptr<VisionCameraFrames> frames_;
   Encoder encoder_;
   std::mutex mutex_;
   std::condition_variable ready_;
-  std::deque<std::pair<std::uint64_t, std::int64_t>> history_;
+  struct SnapshotFrame {std::uint64_t frame;std::int64_t time;VisionGroundFrame ground;};
+  std::deque<SnapshotFrame> history_;
   std::optional<Raw> pending_;
   bool stopped_ = false;
   std::thread worker_;

@@ -35,9 +35,9 @@ std::string Epoch() {
 }
 }
 
-VisionCameraFrames::VisionCameraFrames(std::string source_id)
-    : source_id_(std::move(source_id)),calibration_id_(Digest(
-      "front-rgb-jpeg-720p-v1|1280x720|hfov=50|x=1.6|y=0|z=1.5|pitch=0|yaw=0|roll=0|rigid|jpeg=85")) {
+VisionCameraFrames::VisionCameraFrames(std::string source_id,bool services)
+    : source_id_(std::move(source_id)),calibration_id_(services?VisionCalibrationId():Digest(
+      "front-rgb-jpeg-720p-v1|1280x720|hfov=50|x=1.6|y=0|z=1.5|pitch=0|yaw=0|roll=0|rigid|jpeg=85")),exchange_(std::make_shared<VisionExchange>(source_id_)),services_(services) {
   if(!IsCanonicalUuid(source_id_))throw std::invalid_argument("CAMERA_SOURCE_INVALID");
 }
 
@@ -46,17 +46,18 @@ std::string VisionCameraFrames::Open(std::uint64_t generation,std::uint64_t mini
     throw std::invalid_argument("CAMERA_GENERATION_INVALID");
   std::lock_guard lock(mutex_);
   epoch_=Epoch();last_frame_=minimum_frame;last_time_=-1;latest_.reset();
+  exchange_->Open(epoch_);
   boost::json::object binding{{"sourceId",source_id_},{"sourceEpoch",epoch_},{"cameraId","front"},
     {"calibrationId",calibration_id_},{"assignmentGeneration",generation}};
   return boost::json::serialize(binding);
 }
-void VisionCameraFrames::Close(){std::lock_guard lock(mutex_);epoch_.clear();latest_.reset();}
+void VisionCameraFrames::Close(){std::lock_guard lock(mutex_);epoch_.clear();latest_.reset();exchange_->Close();}
 bool VisionCameraFrames::active() const{std::lock_guard lock(mutex_);return !epoch_.empty();}
 std::string VisionCameraFrames::epoch() const{std::lock_guard lock(mutex_);return epoch_;}
 std::string VisionCameraFrames::calibration_id() const{return calibration_id_;}
 
 bool VisionCameraFrames::Publish(std::uint64_t frame,std::int64_t world_ns,std::int64_t sensor_ns,
-    std::string jpeg,std::string_view epoch,std::chrono::steady_clock::time_point acquired) {
+    std::string jpeg,std::string_view epoch,std::chrono::steady_clock::time_point acquired,std::string calibration) {
   if(frame>static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) || world_ns<0 || sensor_ns<0
       || (world_ns>sensor_ns?world_ns-sensor_ns:sensor_ns-world_ns)>75000000
       || jpeg.empty() || jpeg.size()>4194304)return false;
@@ -75,6 +76,7 @@ bool VisionCameraFrames::Publish(std::uint64_t frame,std::int64_t world_ns,std::
     {"payloadBytes",jpeg.size()},{"sha256",hash}};
   auto value=std::make_shared<VisionJpegFrame>();value->frame=frame;value->metadata=boost::json::serialize(info);
   value->jpeg=std::move(jpeg);value->received=acquired;
+  exchange_->Capture(value->metadata,acquired,std::move(calibration));
   latest_=std::move(value);retained_.push_back(latest_);last_frame_=frame;last_time_=world_ns;return true;
 }
 

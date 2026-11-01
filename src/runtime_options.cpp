@@ -185,6 +185,10 @@ ParsedCommandLine ParseCommandLine(const std::vector<std::string> &arguments) {
         throw std::invalid_argument(
             "--gnss-max-age-seconds must be no greater than 60.0");
       }
+    } else if (argument == "--vision-context-read") {
+      result.options.vision_context_read = true;
+    } else if (argument == "--vision-assessment-publish") {
+      result.options.vision_assessment_publish = true;
     } else if (argument == "--vision-camera-source-id") {
       result.options.vision_camera_source_id = RequireValue(arguments, index);
       if (!IsCanonicalSourceId(result.options.vision_camera_source_id))
@@ -345,6 +349,8 @@ ParsedCommandLine ParseCommandLine(const std::vector<std::string> &arguments) {
   if (!result.options.vision_camera_source_id.empty() &&
       (!result.options.viss_enabled || !result.options.viss_strict_client_authentication))
     throw std::invalid_argument("Vision camera requires the strict Source profile");
+  if ((result.options.vision_context_read || result.options.vision_assessment_publish) && result.options.vision_camera_source_id.empty())
+    throw std::invalid_argument("Vision exchange scopes require the selected Vision camera Source");
   if (result.options.viss_development_profile && !result.options.viss_enabled) {
     throw std::invalid_argument("--viss-development requires --viss");
   }

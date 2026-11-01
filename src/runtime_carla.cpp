@@ -20,6 +20,7 @@
 #include <carla/client/ServerSideSensor.h>
 #include <carla/client/TimeoutException.h>
 #include <carla/client/Vehicle.h>
+#include <carla/client/Waypoint.h>
 #include <carla/client/World.h>
 #include <carla/geom/Location.h>
 #include <carla/geom/Rotation.h>
@@ -495,6 +496,38 @@ carla::SharedPtr<cc::Sensor> SpawnGnssSensor(cc::World &world,
   return sensor;
 }
 
+#if defined(CARLA_EGO_WITH_VISS)
+VisionGroundFrame VisionGround(const cc::WorldSnapshot& snapshot,cc::Vehicle& vehicle,const cc::Map& map) {
+  VisionGroundFrame result;
+  try {
+    const auto actor=snapshot.Find(vehicle.GetId());if(!actor)return result;
+    const auto waypoint=map.GetWaypoint(actor->transform.location);if(!waypoint)return result;
+    const auto vector=[](const auto& v){return VisionVector{{v.x,v.y,v.z}};};
+    const auto dot=[](const VisionVector& a,const VisionVector& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
+    const auto unit=[&](VisionVector v){const auto norm=std::sqrt(dot(v,v));if(!std::isfinite(norm)||norm<1e-9)throw std::runtime_error("plane");for(auto& n:v)n/=norm;return v;};
+    const auto road=waypoint->GetTransform();result.normal=unit(vector(road.GetUpVector()));
+    if(result.normal[2]<.5)return result;
+    auto forward=vector(actor->transform.GetForwardVector());const auto off=dot(forward,result.normal);
+    for(unsigned i=0;i<3;++i)forward[i]-=off*result.normal[i];result.forward=unit(forward);
+    const auto& f=result.forward;const auto& n=result.normal;result.left=unit({f[1]*n[2]-f[2]*n[1],f[2]*n[0]-f[0]*n[2],f[0]*n[1]-f[1]*n[0]});
+    const auto base=vector(road.location);const auto location=vector(actor->transform.location);VisionVector displacement{};
+    for(unsigned i=0;i<3;++i)displacement[i]=location[i]-base[i];const auto distance=dot(displacement,result.normal);
+    for(unsigned i=0;i<3;++i)result.origin[i]=location[i]-distance*result.normal[i];
+    // Map geometry is calibration input only. No lanes, object labels or lead
+    // ground truth are sent to models. Local LibCarla map reads make no RPC.
+    for(const double range:{15.,30.,75.,150.}){
+      const auto patch=waypoint->GetNext(range);if(patch.empty()||patch.size()>16)return result;
+      for(const auto& point:patch){const auto transform=point->GetTransform();const auto normal=unit(vector(transform.GetUpVector()));
+        const auto p=vector(transform.location);VisionVector delta{};for(unsigned i=0;i<3;++i)delta[i]=p[i]-base[i];
+        if(std::abs(dot(delta,result.normal))>.02||std::acos(std::clamp(dot(normal,result.normal),-1.,1.))>.5*3.141592653589793/180.)return result;}
+    }
+    auto camera_location=carla::geom::Location{1.6f,0.f,1.5f};actor->transform.TransformPoint(camera_location);
+    const carla::geom::Transform expected{camera_location,actor->transform.rotation};const auto inverse=expected.GetInverseMatrix();
+    std::copy(inverse.begin(),inverse.end(),result.expected_world_to_camera.begin());result.available=true;return result;
+  }catch(const std::exception&){return {};}
+}
+#endif
+
 CarlaVehicleSample CollectSample(const cc::WorldSnapshot &snapshot,
                                  cc::Vehicle &vehicle,
                                  const std::string &run_id,
@@ -637,12 +670,15 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
 #if defined(CARLA_EGO_WITH_VISS)
   std::shared_ptr<VisionCameraFrames> camera_frames;
   std::shared_ptr<VisionCapture> camera_capture;
+  carla::SharedPtr<cc::Map> vision_map;
   std::unique_ptr<OwnedSensorGuard> camera_guard;
   if (!options.vision_camera_source_id.empty()) {
 #if defined(CARLA_EGO_VISION_JPEG_APPLE)
     if (!options.viss_enabled || !options.viss_strict_client_authentication)
       throw std::invalid_argument("Vision camera requires the strict Source profile");
-    camera_frames = std::make_shared<VisionCameraFrames>(options.vision_camera_source_id);
+    const bool service_profile=options.vision_context_read || options.vision_assessment_publish;
+    camera_frames = std::make_shared<VisionCameraFrames>(options.vision_camera_source_id,service_profile);
+    if(service_profile)vision_map=world.GetMap();
     camera_capture = std::make_shared<VisionCapture>(camera_frames, EncodeVisionJpeg);
     const auto blueprints = world.GetBlueprintLibrary();
     const auto *definition = blueprints ? blueprints->Find("sensor.camera.rgb") : nullptr;
@@ -664,8 +700,9 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
       const auto image = std::dynamic_pointer_cast<carla::sensor::data::Image>(data);
       if (!capture || !image || image->GetWidth() != 1280 || image->GetHeight() != 720 ||
           image->size() != 1280 * 720 || std::abs(image->GetFOVAngle() - 50.0) > 0.01) return;
+      const auto native_pose=image->GetSensorTransform().GetInverseMatrix();VisionMatrix4 pose{};std::copy(native_pose.begin(),native_pose.end(),pose.begin());
       capture->Image(image->GetFrame(), image->GetTimestamp(), std::string(
-          reinterpret_cast<const char *>(image->data()), image->size() * sizeof(carla::sensor::data::Color)));
+          reinterpret_cast<const char *>(image->data()), image->size() * sizeof(carla::sensor::data::Color)),pose);
     });
     std::cout << "Vision front camera: fixed 720p/FOV50/JPEG85; latest-only, no tick authority\n";
 #else
@@ -692,6 +729,8 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
         options.viss_qualification_certificate_sha256;
     config.max_clients = options.viss_max_clients;
     config.vision_camera = camera_frames;
+    config.vision_context_read = options.vision_context_read;
+    config.vision_assessment_publish = options.vision_assessment_publish;
     config.max_pending_messages_per_client =
         options.viss_max_pending_messages_per_client;
     config.protocol_limits.max_subscriptions =
@@ -726,9 +765,6 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
     // Simulation elapsed time is frame identity, not a UTC freshness clock.
     const auto acquired_at = std::chrono::system_clock::now();
     const double simulation_time_s = snapshot.GetTimestamp().elapsed_seconds;
-#if defined(CARLA_EGO_WITH_VISS)
-    if (camera_capture) camera_capture->Snapshot(snapshot.GetFrame(), simulation_time_s);
-#endif
     if (chase_camera) {
       const auto actor_snapshot = snapshot.Find(vehicle->GetId());
       if (!actor_snapshot.has_value()) {
@@ -742,6 +778,13 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
     const auto normalized = NormalizeVehicleSample(
         CollectSample(snapshot, *vehicle, run_id, acquired_at,
                       wheel_radii));
+#if defined(CARLA_EGO_WITH_VISS)
+    if (camera_capture) {
+      camera_frames->exchange()->Snapshot(normalized.frame_id,
+          static_cast<std::int64_t>(std::llround(normalized.simulation_time_s*1e9)),normalized.speed_mps);
+      camera_capture->Snapshot(snapshot.GetFrame(), simulation_time_s,vision_map?VisionGround(snapshot,*vehicle,*vision_map):VisionGroundFrame{});
+    }
+#endif
     std::optional<NormalizedGnssFix> normalized_gnss;
     const auto gnss_sample =
         gnss_store.LatestFor(normalized.frame_id, normalized.simulation_time_s,

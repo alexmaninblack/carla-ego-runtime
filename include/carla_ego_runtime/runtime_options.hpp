@@ -37,6 +37,8 @@ struct RuntimeOptions {
   std::string control_facts_socket_file;
   std::string simulator_run_id;
   std::string vision_camera_source_id;
+  bool vision_context_read = false;
+  bool vision_assessment_publish = false;
   std::size_t viss_max_clients = 8;
   std::size_t viss_max_subscriptions_per_client = 16;
   std::size_t viss_max_pending_messages_per_client = 8;

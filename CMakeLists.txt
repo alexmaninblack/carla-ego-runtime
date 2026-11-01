@@ -89,6 +89,8 @@ if(CARLA_EGO_WITH_VISS)
     src/viss_protocol.cpp
     src/viss_server.cpp
     src/vision_camera.cpp
+    src/vision_exchange.cpp
+    src/vision_calibration.cpp
     src/vision_capture.cpp
   )
   target_compile_features(carla-ego-runtime-viss PUBLIC cxx_std_20)
@@ -196,6 +198,17 @@ if(BUILD_TESTING)
   add_test(NAME chase_camera COMMAND chase-camera-test)
 
   if(CARLA_EGO_WITH_VISS)
+    add_executable(vision-calibration-test tests/vision_calibration_test.cpp)
+    target_link_libraries(vision-calibration-test PRIVATE carla-ego-runtime-viss)
+    target_include_directories(vision-calibration-test PRIVATE "${CARLA_EGO_BOOST_INCLUDE_DIR}")
+    carla_ego_enable_warnings(vision-calibration-test)
+    add_test(NAME vision_calibration COMMAND vision-calibration-test)
+    add_executable(vision-exchange-test tests/vision_exchange_test.cpp)
+    target_link_libraries(vision-exchange-test PRIVATE carla-ego-runtime-viss)
+    target_include_directories(vision-exchange-test PRIVATE "${CARLA_EGO_BOOST_INCLUDE_DIR}")
+    carla_ego_enable_warnings(vision-exchange-test)
+    add_test(NAME vision_exchange COMMAND vision-exchange-test)
+    set_tests_properties(vision_exchange PROPERTIES TIMEOUT 10)
     add_executable(vision-camera-test tests/vision_camera_test.cpp)
     target_link_libraries(vision-camera-test PRIVATE carla-ego-runtime-viss)
     target_include_directories(vision-camera-test PRIVATE "${CARLA_EGO_BOOST_INCLUDE_DIR}")

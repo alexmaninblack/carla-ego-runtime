@@ -404,6 +404,20 @@ bool MediaRejected(std::uint16_t port,const std::filesystem::path &ca,const PemI
   catch(const std::exception &) { return true; }
 }
 
+http::response<http::string_body> VisionHttp(std::uint16_t port,const std::filesystem::path& ca,
+    const PemIdentity& identity,std::string target,std::string body={}) {
+  asio::io_context io;ssl::context context(ssl::context::tls_client);context.set_verify_mode(ssl::verify_peer);
+  context.load_verify_file(ca.string());context.use_certificate_chain_file(identity.certificate.string());
+  context.use_private_key_file(identity.private_key.string(),ssl::context::pem);beast::ssl_stream<beast::tcp_stream> stream(io,context);
+  beast::get_lowest_layer(stream).expires_after(2s);beast::get_lowest_layer(stream).connect({asio::ip::make_address("127.0.0.1"),port});
+  stream.set_verify_callback(ssl::host_name_verification("localhost"));stream.handshake(ssl::stream_base::client);
+  http::request<http::string_body> request{body.empty()?http::verb::get:http::verb::post,target,11};
+  request.set(http::field::host,"localhost");request.set(http::field::connection,"close");
+  if(!body.empty()){request.set(http::field::content_type,"application/json");request.body()=body;request.prepare_payload();}
+  http::write(stream,request);beast::flat_buffer buffer;http::response_parser<http::string_body> parser;
+  parser.body_limit(4096);parser.header_limit(8192);http::read(stream,buffer,parser);return parser.release();
+}
+
 json::object ParseObject(const std::string &payload) {
   boost::system::error_code error;
   auto parsed = json::parse(payload, error);
@@ -551,6 +565,7 @@ int main() {
     config.max_clients = 4;
     config.max_pending_messages_per_client = 2;
     config.vision_camera = std::make_shared<carla_ego_runtime::VisionCameraFrames>(unit1);
+    config.vision_context_read=true;config.vision_assessment_publish=true;
     carla_ego_runtime::VissServer server(store, config);
     server.Start();
     Check(server.bound_port() != 0, "strict server binds ephemeral TLS port");
@@ -592,6 +607,13 @@ int main() {
           media.header.find("\"assignmentGeneration\":1")!=std::string::npos,"media binds authenticated Source/generation");
     Check(MediaRejected(server.bound_port(),pki.ca_file(),selected1),"one independent media slot");
     const auto media_epoch=config.vision_camera->epoch();
+    const auto query=std::string("/vision/v1/context?sourceId=")+unit1+"&sourceEpoch="+media_epoch+"&frame=2";
+    for(const auto& denied:{dashboard,qualification,runtime1,selected2}){
+      Check(VisionHttp(server.bound_port(),pki.ca_file(),denied,query).result()==http::status::forbidden,"Vision context denies other roles/Units");
+      Check(VisionHttp(server.bound_port(),pki.ca_file(),denied,"/vision/v1/results","{}").result()==http::status::forbidden,"Vision result denies other roles/Units");
+    }
+    Check(VisionHttp(server.bound_port(),pki.ca_file(),selected1,query).result()==http::status::not_found,"missing exact physical frame is unavailable");
+    Check(VisionHttp(server.bound_port(),pki.ca_file(),selected1,query+"&path=Vehicle.Speed").result()==http::status::bad_request,"no arbitrary VISS field/query");
 
     Client dashboard_client(server.bound_port(), pki.ca_file(), dashboard);
     Check(dashboard_client.tls_version() == "TLSv1.2" ||
@@ -601,7 +623,11 @@ int main() {
                                 qualification);
     Client selected_client(server.bound_port(), pki.ca_file(), selected1);
     Client runtime_client(server.bound_port(), pki.ca_file(), runtime1);
+    config.vision_camera->exchange()->Snapshot(2,100000000,3.5);
     Check(config.vision_camera->Publish(2,100000000,100000000,"jpeg",media_epoch),"post-selection live frame admitted");
+    const auto context=VisionHttp(server.bound_port(),pki.ca_file(),selected1,query);
+    Check(context.result()==http::status::ok && json::parse(context.body()).as_object().at("dynamics").as_object().at("speedMps")==3.5,"same selected TLS identity reads original physical frame");
+    Check(VisionHttp(server.bound_port(),pki.ca_file(),selected1,"/vision/v1/results","{}").result()==http::status::bad_request,"invalid typed result denied");
     const auto part=media.Headers();
     Check(part.starts_with("--aos-front-v1\r\n") && part.find("Content-Length: 4\r\n")!=std::string::npos &&
           part.find("\"frame\":2")!=std::string::npos && media.Body(6)=="jpeg\r\n","multipart preserves metadata and exact payload");
@@ -738,6 +764,7 @@ int main() {
     std::this_thread::sleep_for(30ms);
     server.Stop();
     config.vision_camera.reset();
+    config.vision_context_read=false;config.vision_assessment_publish=false;
     carla_ego_runtime::VissServer main_server(store,config);main_server.Start();
     Check(MediaRejected(main_server.bound_port(),pki.ca_file(),dashboard),"Main has no camera endpoint");
     main_server.Stop();

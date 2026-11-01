@@ -27,22 +27,22 @@ void VisionCapture::Stop() {
   ready_.notify_all();
   if (worker_.joinable()) worker_.join();
 }
-void VisionCapture::Snapshot(std::uint64_t frame, double seconds) {
+void VisionCapture::Snapshot(std::uint64_t frame, double seconds,VisionGroundFrame ground) {
   const auto ns = Nanoseconds(seconds);
   if (!ns) { frames_->Close(); return; }
   {
     std::lock_guard lock(mutex_);
     if (stopped_) return;
-    if (!history_.empty() && (frame <= history_.back().first || *ns <= history_.back().second)) {
+    if (!history_.empty() && (frame <= history_.back().frame || *ns <= history_.back().time)) {
       // A world reset terminates the old stream. Reconnect must get a new epoch.
       frames_->Close(); pending_.reset(); history_.clear();
     }
-    history_.emplace_back(frame, *ns);
+    history_.push_back({frame, *ns,std::move(ground)});
     if (history_.size() > 128) history_.pop_front();
   }
   ready_.notify_one();
 }
-void VisionCapture::Image(std::uint64_t frame, double seconds, std::string bgra) {
+void VisionCapture::Image(std::uint64_t frame, double seconds, std::string bgra,VisionMatrix4 camera) {
   const auto acquired = std::chrono::steady_clock::now();
   const auto ns = Nanoseconds(seconds);
   if (!ns || bgra.size() != 1280 * 720 * 4) return;
@@ -52,7 +52,7 @@ void VisionCapture::Image(std::uint64_t frame, double seconds, std::string bgra)
     std::lock_guard lock(mutex_);
     if (stopped_) return;
     // Replacement, not a FIFO; an old in-flight encoder retains its old token.
-    pending_ = Raw{frame, *ns, epoch, std::move(bgra), acquired};
+    pending_ = Raw{frame, *ns, epoch, std::move(bgra), acquired,camera};
   }
   ready_.notify_one();
 }
@@ -62,9 +62,9 @@ void VisionCapture::Work() {
     ready_.wait(lock, [this] { return stopped_ || pending_.has_value(); });
     if (stopped_) break;
     const auto matched = std::find_if(history_.begin(), history_.end(),
-        [this](const auto &item) { return item.first == pending_->frame; });
+        [this](const auto &item) { return item.frame == pending_->frame; });
     if (matched == history_.end()) {
-      if ((!history_.empty() && pending_->frame < history_.front().first) ||
+      if ((!history_.empty() && pending_->frame < history_.front().frame) ||
           std::chrono::steady_clock::now() - pending_->acquired >= std::chrono::seconds(1)) {
         pending_.reset(); continue;
       }
@@ -72,14 +72,15 @@ void VisionCapture::Work() {
       continue;
     }
     auto raw = std::move(*pending_); pending_.reset();
-    const auto world_ns = matched->second;
+    const auto world_ns = matched->time;const auto ground=matched->ground;
     lock.unlock();
     try {
       if (raw.epoch == frames_->epoch() &&
           std::abs(world_ns - raw.sensor_ns) <= 75000000 &&
           std::chrono::steady_clock::now() - raw.acquired < std::chrono::seconds(1)) {
         auto jpeg = encoder_(raw.bgra);
-        frames_->Publish(raw.frame, world_ns, raw.sensor_ns, std::move(jpeg), raw.epoch, raw.acquired);
+        const auto calibration=frames_->services()?VisionFrameCalibration(ground,raw.camera):std::string{};
+        frames_->Publish(raw.frame, world_ns, raw.sensor_ns, std::move(jpeg), raw.epoch, raw.acquired,calibration);
       }
     } catch (const std::exception &) {
       // An encoder failure cannot refresh pixels or stop the tick owner.

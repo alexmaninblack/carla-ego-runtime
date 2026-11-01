@@ -28,6 +28,8 @@ struct VissServerConfig {
   std::size_t max_pending_messages_per_client = 8;
   // Null on Main. Only the closed Vision Source launcher enables media.
   std::shared_ptr<VisionCameraFrames> vision_camera;
+  bool vision_context_read = false;
+  bool vision_assessment_publish = false;
   VissProtocolLimits protocol_limits;
 };
 

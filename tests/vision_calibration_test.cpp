@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 maninblack
+// SPDX-License-Identifier: MIT
+#include "carla_ego_runtime/vision_calibration.hpp"
+#include <boost/json.hpp>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace carla_ego_runtime;
+namespace j=boost::json;
+void Check(bool value,const char* reason){if(!value)throw std::runtime_error(reason);}
+double Number(const j::value& v){return v.is_double()?v.as_double():static_cast<double>(v.as_int64());}
+std::array<double,2> Project(const j::array& m,std::array<double,2> point){std::array<double,3> v{};
+  for(unsigned i=0;i<3;++i)v[i]=Number(m[i].as_array()[0])*point[0]+Number(m[i].as_array()[1])*point[1]+Number(m[i].as_array()[2]);
+  Check(std::abs(v[2])>1e-12,"undefined unit projection");return {v[0]/v[2],v[1]/v[2]};}
+int main(int argc,char** argv){try{
+  if(argc==2&&std::string(argv[1])=="--profile"){std::cout<<VisionCalibrationProfile()<<'\n';return 0;}
+  VisionGroundFrame ground;ground.available=true;ground.origin={0.,0.,0.};ground.forward={1.,0.,0.};ground.left={0.,-1.,0.};ground.normal={0.,0.,1.};
+  ground.expected_world_to_camera={1.,0.,0.,-1.6,0.,1.,0.,0.,0.,0.,1.,-1.5,0.,0.,0.,1.};
+  auto camera=ground.expected_world_to_camera;const auto value=j::parse(VisionFrameCalibration(ground,camera)).as_object();
+  Check(value.at("available").as_bool(),"real declared pinhole/plane available");
+  const auto envelope=value.at("profile").as_object();Check(std::string(envelope.at("id").as_string())==VisionCalibrationId(),"entire profile identity");
+  const auto profile=j::parse(envelope.at("document").as_string()).as_object();
+  const auto& mapping=value.at("rawToModel").as_array();const auto& model=profile.at("modelViewToVehicle").as_array();
+  const auto focal=1280./(2*std::tan(50.*3.141592653589793/360.));
+  for(const auto point:{std::array<double,2>{15.,5.},{150.,5.},{15.,-5.},{150.,-5.}}){
+    const auto x=point[0]-1.6;const std::array<double,2> image{640.-focal*point[1]/x,360.+focal*1.5/x};
+    const auto restored=Project(model,Project(mapping,image));Check(std::hypot(restored[0]-point[0],restored[1]-point[1])<1e-6,"actual raw->model->vehicle round trip");}
+  for(const auto point:{std::array<double,2>{15.,5.},{150.,-5.}}){
+    const auto x=point[0]-1.6;const std::array<double,2> resized{(640.-focal*point[1]/x)/1.25,(360.+focal*1.5/x-80.)/1.25};
+    const auto restored=Project(value.at("resizedToVehicle").as_array(),resized);
+    Check(std::hypot(restored[0]-point[0],restored[1]-point[1])<1e-6,"AutoSteer/AutoSpeed use their own resized-pixel ground transform");}
+  auto wrong=camera;wrong[3]+=.1;Check(!j::parse(VisionFrameCalibration(ground,wrong)).as_object().at("available").as_bool(),"changed mount unavailable");
+  ground.available=false;Check(!j::parse(VisionFrameCalibration(ground,camera)).as_object().at("available").as_bool(),"missing plane unavailable");
+  ground.available=true;ground.normal={0.,0.,0.};Check(!j::parse(VisionFrameCalibration(ground,camera)).as_object().at("available").as_bool(),"invalid basis unavailable");
+  std::cout<<"Vision profile identity, per-frame geometry, bounds and planar roundtrip units: PASS\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}
