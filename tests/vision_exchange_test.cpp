@@ -30,7 +30,12 @@ int main(){try{
     {"lead",j::object{{"valid",false},{"present",nullptr},{"distanceMetres",nullptr},{"relativeSpeedMps",nullptr},{"distanceStddevMetres",nullptr}}},
     {"path",j::object{{"valid",false},{"points",nullptr},{"crossTrackMetres",nullptr},{"yawRadians",nullptr},{"curvaturePerMetre",nullptr}}},
     {"plan",j::object{{"valid",false},{"accelerationMps2",nullptr},{"steeringRadians",nullptr}}},{"timingsMs",j::object{{"total",1.}}}};
+  value["reason"]=source; // An arbitrary UUID-shaped label stays server-side.
   Check(exchange->Publish(j::serialize(value))=="CURRENT","valid warming accepted");Check(bool(exchange->Latest()),"real latest");
+  const auto public_wire=exchange->Observation();auto observation=j::parse(public_wire).as_object();
+  Check(public_wire.size()<=3072&&public_wire.find(source)==std::string::npos&&public_wire.find(epoch)==std::string::npos
+    &&public_wire.find(std::string(binding.at("componentEpoch").as_string()))==std::string::npos,"Source observation has no full associations");
+  Check(observation.at("reason")=="ANALYSIS_STATUS"&&observation.at("shadowOnly").as_bool()&&observation.at("frame")==2,"opaque bounded observation");
   Check(exchange->Publish(j::serialize(value))=="IDEMPOTENT","exact duplicate");
   auto reordered=value;reordered.erase("kind");reordered["kind"]="assessment";Check(exchange->Publish(j::serialize(reordered))=="IDEMPOTENT","member order not identity");
   auto bad=value;bad["reason"]="CHANGED";Reject([&]{exchange->Publish(j::serialize(bad));});
@@ -40,7 +45,9 @@ int main(){try{
   bad=value;bad["extra"]=true;Reject([&]{exchange->Publish(j::serialize(bad));});
   bad=value;bad["lead"].as_object()["valid"]=true;Reject([&]{exchange->Publish(j::serialize(bad));});
   std::this_thread::sleep_for(std::chrono::milliseconds(1010));Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"expiry clears display/context");
+  observation=j::parse(exchange->Observation()).as_object();Check(observation.at("reason")=="RESULT_STALE"&&observation.at("path").is_null()&&observation.at("lead").is_null(),"stale public results withheld");
   Check(exchange->Publish(j::serialize(value))=="IDEMPOTENT"&&!exchange->Latest(),"duplicate cannot revive stale display");
   camera.Close();Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"detach clears");Reject([&]{exchange->Publish(j::serialize(value));});
+  observation=j::parse(exchange->Observation()).as_object();Check(observation.at("reason")=="SOURCE_NOT_SELECTED"&&observation.at("reference").is_null(),"detach clears public reference");
   std::cout<<"Vision exact physical context, schema/replay/absence/expiry/detach units: PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

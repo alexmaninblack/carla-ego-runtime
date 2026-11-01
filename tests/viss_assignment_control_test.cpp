@@ -282,7 +282,8 @@ int main() {
     VissAssignmentControl control(
         io_context, {socket_file}, socket_state, [] { return 0; },
         [] { return VissActiveRoleCounts{}; },
-        [&mutation_called](VissAssignmentMutation) { mutation_called = true; });
+        [&mutation_called](VissAssignmentMutation) { mutation_called = true; },
+        []{return std::string(R"({"schemaVersion":1,"state":"UNAVAILABLE","reason":"WAITING_FOR_ANALYSIS"})");});
     control.Start();
     struct stat socket_status{};
     Check(lstat(socket_file.c_str(), &socket_status) == 0 &&
@@ -308,6 +309,8 @@ int main() {
               Generation(response) == 2,
           "same-UID Unix socket status succeeds");
     Check(!mutation_called, "status does not mutate assignment");
+    Check(response.contains("vision")&&response.at("vision").as_object().at("reason")=="WAITING_FOR_ANALYSIS",
+          "Vision observation reuses same owner-only status socket without mutation");
 
     asio::post(io_context, [&control] { control.Stop(); });
     server_thread.join();

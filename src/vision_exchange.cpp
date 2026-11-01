@@ -157,4 +157,42 @@ std::string VisionExchange::Publish(std::string_view raw){
 std::optional<std::string> VisionExchange::Latest() const{
   std::lock_guard lock(mutex_);if(epoch_.empty()||latest_.empty()||Clock::now()-received_>std::chrono::seconds(1))return {};return latest_;
 }
+std::string VisionExchange::Observation() const{
+  std::lock_guard lock(mutex_);
+  j::object out{{"schemaVersion",1},{"shadowOnly",true},{"state","UNAVAILABLE"},{"reason","SOURCE_NOT_SELECTED"},
+    {"reference",nullptr},{"frame",nullptr},{"cameraFrame",nullptr},{"captureAgeMs",nullptr},{"sequence",nullptr},
+    {"perceptionVersion",nullptr},{"assessmentVersion",nullptr},{"modelSet","Three FP32 models"},
+    {"lead",nullptr},{"path",nullptr},{"plan",nullptr},{"imageMatched",false}};
+  if(epoch_.empty())return j::serialize(out);
+  out["reason"]="WAITING_FOR_ANALYSIS";
+  if(!records_.empty()){
+    const auto current=j::parse(records_.back().context).as_object();
+    out["cameraFrame"]=current.at("frame").as_object().at("frame");
+    if(!current.at("calibration").as_object().at("available").as_bool())out["reason"]="CALIBRATION_UNAVAILABLE";
+  }
+  if(latest_.empty())return j::serialize(out);
+  const auto age=std::chrono::duration<double,std::milli>(Clock::now()-received_).count();
+  if(age>1000){out["reason"]="RESULT_STALE";return j::serialize(out);}
+  const auto value=j::parse(latest_).as_object();out["state"]=value.at("state");
+  // Arbitrary service labels (including UUID-shaped strings) never become a
+  // browser identity side channel. Full associations remain in Latest().
+  const auto reason=String(value.at("reason"));
+  const std::set<std::string> public_reasons={"CURRENT","WARMING","FIRST_INPUT","CAPTURE_GAP","EPOCH_CHANGED","RECOVERY_AFTER_REGRESSION","INPUT_RECOVERED","CONTEXT_UNAVAILABLE","PERCEPTION_INVALID","ALGORITHM_INVALID","CALIBRATION_UNAVAILABLE","DYNAMICS_UNAVAILABLE","GEOMETRY_UNAVAILABLE","FUSION_INVALID","INPUT_UNAVAILABLE","INCOMPATIBLE","AVAILABLE","SHADOW_PLAN_UNAVAILABLE"};
+  out["reason"]=public_reasons.contains(reason)?reason:"ANALYSIS_STATUS";
+  out["reference"]="vision-"+mark_.substr(0,24);out["frame"]=frame_;out["sequence"]=sequence_;
+  out["captureAgeMs"]=std::round(age*10)/10;
+  out["perceptionVersion"]=value.at("input").as_object().at("serviceVersion");out["assessmentVersion"]=value.at("producer").as_object().at("serviceVersion");
+  out["lead"]=value.at("lead");auto path=value.at("path").as_object();
+  if(path.at("valid").as_bool()){
+    const auto& original=path.at("points").as_array();j::array samples;
+    const auto count=std::min<std::size_t>(16,original.size());
+    for(std::size_t i=0;i<count;++i)samples.push_back(original[(count==1)?0:i*(original.size()-1)/(count-1)]);
+    path["points"]=std::move(samples);
+  }
+  out["path"]=std::move(path);const auto& plan=value.at("plan").as_object();
+  out["plan"]=j::object{{"valid",plan.at("valid")},{"accelerationMps2",plan.at("accelerationMps2")},
+    {"firstSteeringRadians",plan.at("valid").as_bool()?plan.at("steeringRadians").as_array()[0]:j::value(nullptr)}};
+  out["imageMatched"]=!out["cameraFrame"].is_null()&&out["frame"]==out["cameraFrame"];
+  const auto encoded=j::serialize(out);Require(encoded.size()<=3072);return encoded;
+}
 } // namespace carla_ego_runtime

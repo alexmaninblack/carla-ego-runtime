@@ -22,6 +22,8 @@ public:
   std::optional<std::string> Context(std::string_view source,std::string_view epoch,std::uint64_t frame) const;
   std::string Publish(std::string_view assessment);
   std::optional<std::string> Latest() const;
+  // Bounded identity-free projection through the existing Source status owner.
+  std::string Observation() const;
 private:
   struct Fact {std::uint64_t frame;std::int64_t time;double speed;};
   struct Record {std::string context;std::chrono::steady_clock::time_point acquired;};

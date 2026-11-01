@@ -434,11 +434,11 @@ public:
   Impl(asio::io_context &io_context, VissAssignmentControlConfig config,
        VissAssignmentState &state, FrameProvider frame_provider,
        ActiveCountsProvider active_counts_provider,
-       MutationHandler mutation_handler)
+       MutationHandler mutation_handler,ObservationProvider vision_observation)
       : config_(std::move(config)), state_(state),
         frame_provider_(std::move(frame_provider)),
         active_counts_provider_(std::move(active_counts_provider)),
-        mutation_handler_(std::move(mutation_handler)), acceptor_(io_context) {
+        mutation_handler_(std::move(mutation_handler)),vision_observation_(std::move(vision_observation)), acceptor_(io_context) {
     if (!frame_provider_ || !active_counts_provider_ || !mutation_handler_) {
       throw std::invalid_argument("VISS assignment callbacks are required");
     }
@@ -561,6 +561,14 @@ private:
         owner_.mutation_handler_(reply.mutation);
       }
       output_ = reply.payload + "\n";
+      if(owner_.vision_observation_){
+        auto response=json::parse(reply.payload).as_object();
+        if(response.contains("activeRoleCounts")&&response.at("result")=="ACCEPTED"){
+          response["vision"]=json::parse(owner_.vision_observation_());
+          output_=json::serialize(response)+"\n";
+          if(output_.size()>4096){Stop();return;}
+        }
+      }
       asio::async_write(
           socket_, asio::buffer(output_),
           [self = shared_from_this()](boost::system::error_code, std::size_t) {
@@ -620,6 +628,7 @@ private:
   FrameProvider frame_provider_;
   ActiveCountsProvider active_counts_provider_;
   MutationHandler mutation_handler_;
+  ObservationProvider vision_observation_;
   LocalSocket::acceptor acceptor_;
   std::set<std::shared_ptr<Connection>> connections_;
   struct stat owned_socket_{};
@@ -631,10 +640,10 @@ VissAssignmentControl::VissAssignmentControl(
     boost::asio::io_context &io_context, VissAssignmentControlConfig config,
     VissAssignmentState &state, FrameProvider frame_provider,
     ActiveCountsProvider active_counts_provider,
-    MutationHandler mutation_handler)
+    MutationHandler mutation_handler,ObservationProvider vision_observation)
     : impl_(std::make_unique<Impl>(
           io_context, std::move(config), state, std::move(frame_provider),
-          std::move(active_counts_provider), std::move(mutation_handler))) {}
+          std::move(active_counts_provider), std::move(mutation_handler),std::move(vision_observation))) {}
 
 VissAssignmentControl::~VissAssignmentControl() = default;
 void VissAssignmentControl::Start() { impl_->Start(); }

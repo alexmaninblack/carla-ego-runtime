@@ -68,13 +68,15 @@ public:
   using FrameProvider = std::function<std::uint64_t()>;
   using ActiveCountsProvider = std::function<VissActiveRoleCounts()>;
   using MutationHandler = std::function<void(VissAssignmentMutation)>;
+  using ObservationProvider = std::function<std::string()>;
 
   VissAssignmentControl(boost::asio::io_context &io_context,
                         VissAssignmentControlConfig config,
                         VissAssignmentState &state,
                         FrameProvider frame_provider,
                         ActiveCountsProvider active_counts_provider,
-                        MutationHandler mutation_handler);
+                        MutationHandler mutation_handler,
+                        ObservationProvider vision_observation = {});
   ~VissAssignmentControl();
 
   VissAssignmentControl(const VissAssignmentControl &) = delete;
