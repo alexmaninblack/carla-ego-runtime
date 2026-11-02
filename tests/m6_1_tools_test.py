@@ -153,6 +153,7 @@ class M61ToolTests(unittest.TestCase):
         result=RUNNER.keyboard_command(arguments,Path('s'),Path('t'),['monitor'],vision_source=source)
         self.assertEqual(len(result),7);self.assertEqual(result[4],'[]');self.assertEqual(result[6],source)
         feed=json.loads(result[5]);self.assertIn('native_vision_feed.py',feed[1]);self.assertNotIn('--token',feed)
+        self.assertIn('--pull',feed)
         arguments.scene_command=json.dumps(['health-scene'])
         with self.assertRaises(ValueError):RUNNER.keyboard_command(arguments,Path('s'),Path('t'),['monitor'],vision_source=source)
 

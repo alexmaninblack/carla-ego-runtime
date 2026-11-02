@@ -201,6 +201,7 @@ final class VisionCameraView: NSView {
 final class VisionFrameFeed {
     private var process: Process?
     private var output: FileHandle?
+    private var input: FileHandle?
     private var buffer = Data()
     private let queue = DispatchQueue(label:"org.aosedge.vision.display.decode",qos:.userInitiated)
     private let lock = NSLock()
@@ -212,8 +213,9 @@ final class VisionFrameFeed {
     init(command:[String],source:String,accept:@escaping (VisionDisplayPacket?,TimeInterval)->Void) {
         self.source = source; self.accept = accept
         guard let executable = command.first else { return }
-        let task = Process(),pipe = Pipe();task.executableURL = URL(fileURLWithPath:executable);task.arguments = Array(command.dropFirst())
-        task.standardInput = FileHandle.nullDevice;task.standardOutput = pipe;task.standardError = FileHandle.nullDevice
+        let task = Process(),pipe = Pipe(),requests = Pipe();task.executableURL = URL(fileURLWithPath:executable);task.arguments = Array(command.dropFirst())
+        task.standardInput = requests;task.standardOutput = pipe;task.standardError = FileHandle.nullDevice
+        input = requests.fileHandleForWriting
         output = pipe.fileHandleForReading
         do {
             try task.run();process = task
@@ -222,10 +224,15 @@ final class VisionFrameFeed {
             queue.async { [weak self] in
                 guard let self = self else {return}
                 while !self.isStopped {
-                    let data = (try? pipe.fileHandleForReading.read(upToCount:65536)) ?? Data()
-                    let arrived = ProcessInfo.processInfo.systemUptime
-                    guard !data.isEmpty else {self.deliver(nil,at:arrived);break}
-                    if !self.consume(data,arrived:arrived) {self.deliver(nil,at:arrived);if let task=self.process,task.isRunning {task.terminate()};break}
+                    // Pace one read-only sample. Age includes the complete
+                    // local request→Gateway→pipe→decode interval, including
+                    // scheduler stalls; queued bytes cannot become fresh.
+                    let requested = ProcessInfo.processInfo.systemUptime
+                    do {try requests.fileHandleForWriting.write(contentsOf:Data("next\n".utf8))}
+                    catch {self.deliver(nil,at:requested);break}
+                    guard self.sample(pipe.fileHandleForReading,requested:requested) else {
+                        self.deliver(nil,at:requested);if let task=self.process,task.isRunning {task.terminate()};break
+                    }
                 }
             }
         } catch { deliver(nil,at:ProcessInfo.processInfo.systemUptime) }
@@ -244,18 +251,20 @@ final class VisionFrameFeed {
             if let value = value {self.accept(value.0,value.1)}
         }
     }
-    private func consume(_ data:Data,arrived:TimeInterval) -> Bool {
-        guard !isStopped, buffer.count+data.count <= 2162688 else { return false }
-        buffer.append(data);var newest:Data?
-        while let newline = buffer.firstIndex(of:10) {
-            newest = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
+    private func sample(_ stream:FileHandle,requested:TimeInterval) -> Bool {
+        buffer.removeAll(keepingCapacity:true)
+        while !isStopped {
+            let data = (try? stream.read(upToCount:65536)) ?? Data()
+            guard !data.isEmpty,buffer.count+data.count <= 2097153 else {return false}
+            buffer.append(data)
+            guard let newline=buffer.firstIndex(of:10) else {continue}
+            guard newline==buffer.index(before:buffer.endIndex) else {return false}
+            let value=try? VisionDisplayPacket.decode(Data(buffer[..<newline]),expectedSource:source)
+            deliver(value,at:requested);return true
         }
-        guard buffer.count <= 2097152 else {return false}
-        guard let line = newest else { return true }
-        let value = try? VisionDisplayPacket.decode(line,expectedSource:source)
-        deliver(value,at:arrived);return true
+        return false
     }
-    func close() {lock.lock();stopped = true;latest = nil;lock.unlock();if let task = process,task.isRunning {task.terminate()};try? output?.close();output = nil}
+    func close() {lock.lock();stopped = true;latest = nil;lock.unlock();try? input?.close();input = nil;if let task = process,task.isRunning {task.terminate()};try? output?.close();output = nil}
 }
 
 final class VisionDisplayPanel: NSView, DrivingDisplayPanel {

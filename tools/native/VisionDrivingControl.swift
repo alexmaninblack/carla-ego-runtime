@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 maninblack
 // SPDX-License-Identifier: MIT
 import AppKit
+import Darwin
 
 final class VisionDrivingWorkspace: NSView {
     let control = ControlView(frame:.zero)
@@ -20,6 +21,8 @@ enum VisionDrivingControlMain {
     static func main() {
         // Selected by the signed host/runner, never an operator profile picker.
         guard CommandLine.arguments.count == 7 else {exit(2)}
+        // Losing the read-only display child must never terminate control.
+        signal(SIGPIPE,SIG_IGN)
         func command(_ i:Int) -> [String]? {
             guard let data = CommandLine.arguments[i].data(using:.utf8),let value = try? JSONSerialization.jsonObject(with:data) as? [String],
                   !value.isEmpty,value.allSatisfy({!$0.isEmpty}) else {return nil};return value

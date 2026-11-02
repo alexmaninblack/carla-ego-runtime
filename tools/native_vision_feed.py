@@ -67,7 +67,7 @@ def read(path,source,clock=time.monotonic):
 
 def main():
     global STOP
-    parser=argparse.ArgumentParser();parser.add_argument('--socket',type=Path,required=True);parser.add_argument('--source-id',required=True);a=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--socket',type=Path,required=True);parser.add_argument('--source-id',required=True);parser.add_argument('--pull',action='store_true');a=parser.parse_args()
     require(a.socket.is_absolute() and str(UUID(a.source_id))==a.source_id)
     os.set_blocking(sys.stdout.fileno(),False)
     def stop(*_):
@@ -75,6 +75,9 @@ def main():
         STOP=True
     for number in (signal.SIGTERM,signal.SIGINT):signal.signal(number,stop)
     while not STOP:
+        if a.pull:
+            request=sys.stdin.buffer.readline(6)
+            if request!=b'next\n':return 0 if request==b'' else 1
         began=time.monotonic()
         try:value=read(a.socket,a.source_id)
         except (OSError,ValueError,TypeError,KeyError):value=unavailable(a.source_id)

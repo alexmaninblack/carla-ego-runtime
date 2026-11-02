@@ -129,7 +129,7 @@ def keyboard_command(
         connectivity=json.loads(getattr(arguments,'connectivity_command','null'))
         if not assignment or not Path(assignment).is_absolute() or not isinstance(connectivity,list) or not connectivity or not all(isinstance(v,str) and v for v in connectivity):
             raise ValueError('native Vision requires strict local assignment and connectivity')
-        feed=[str(arguments.python),str(TOOLS/'native_vision_feed.py'),'--socket',str(assignment),'--source-id',vision_source]
+        feed=[str(arguments.python),str(TOOLS/'native_vision_feed.py'),'--socket',str(assignment),'--source-id',vision_source,'--pull']
         return result+[json.dumps(telemetry_command),json.dumps(connectivity),'[]',json.dumps(feed),vision_source]
     if telemetry_command:
         result.append(json.dumps(telemetry_command))

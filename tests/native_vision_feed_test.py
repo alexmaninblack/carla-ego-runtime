@@ -6,6 +6,9 @@ import socket
 import tempfile
 import threading
 import itertools
+import subprocess
+import select
+import sys
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -44,6 +47,20 @@ class NativeFeedTests(unittest.TestCase):
         self.assertEqual(self.request(change,clock=lambda:next(ticks)*.01),feed.unavailable(SOURCE,'RESULT_STALE'))
         # Absolute age is also rechecked by the independently compiled native decoder.
         with self.assertRaises(ValueError):self.request(lambda v:dict(v,display=dict(v['display'],captureAgeMs=1001)))
+
+    def test_child_waits_for_each_read_only_request_and_exits_on_eof(self):
+        child=subprocess.Popen([sys.executable,'-B',str(ROOT/'tools/native_vision_feed.py'),'--socket','/nonexistent-vision-unit/socket',
+            '--source-id',SOURCE,'--pull'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            self.assertFalse(select.select([child.stdout],[],[],.15)[0])
+            child.stdin.write('next\n');child.stdin.flush()
+            self.assertTrue(select.select([child.stdout],[],[],2)[0])
+            self.assertEqual(json.loads(child.stdout.readline()),feed.unavailable(SOURCE))
+            self.assertFalse(select.select([child.stdout],[],[],.3)[0])
+            child.stdin.close();self.assertEqual(child.wait(timeout=3),0)
+        finally:
+            if child.poll() is None:child.terminate();child.wait(timeout=3)
+            child.stdout.close();child.stderr.close()
 
 
 if __name__=='__main__':unittest.main()
