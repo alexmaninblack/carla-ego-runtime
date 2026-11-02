@@ -14,6 +14,22 @@ std::array<double,2> Project(const j::array& m,std::array<double,2> point){std::
   Check(std::abs(v[2])>1e-12,"undefined unit projection");return {v[0]/v[2],v[1]/v[2]};}
 int main(int argc,char** argv){try{
   if(argc==2&&std::string(argv[1])=="--profile"){std::cout<<VisionCalibrationProfile()<<'\n';return 0;}
+  // Same-snapshot rigid sensor/vehicle values measured on the M4 server. The
+  // old SDK composition missed this mount by 57.86 mm. No tolerance is widened.
+  const VisionVector parent_location{12.,23.,1.};
+  const VisionVector rotation{-.288323312997818,.323201447725296,-1.0216959714889526};
+  const VisionVector measured_offset{1.6076526641845703,-.017669677734375,1.4916910538449883};
+  const auto rigid=VisionCarlaWorldToLocal(parent_location,rotation,{1.6,0.,1.5});
+  VisionVector actual_location{};for(unsigned i=0;i<3;++i)actual_location[i]=parent_location[i]+measured_offset[i];
+  const auto measured=VisionCarlaWorldToLocal(actual_location,rotation);
+  for(unsigned i=0;i<16;++i)Check(std::abs(rigid[i]-measured[i])<.00002,"physical Unreal rigid attachment regression");
+  for(const VisionVector angles:{VisionVector{1.,31.,2.},VisionVector{-4.,-170.,3.},VisionVector{0.,0.,0.}}){
+    const auto transform=VisionCarlaWorldToLocal(parent_location,angles);
+    for(unsigned i=0;i<3;++i)for(unsigned k=0;k<3;++k){double dot=0.;for(unsigned n=0;n<3;++n)dot+=transform[4*i+n]*transform[4*k+n];
+      Check(std::abs(dot-(i==k?1.:0.))<1e-12,"Unreal basis remains orthonormal");}
+    for(unsigned i=0;i<3;++i){double local=transform[4*i+3];for(unsigned k=0;k<3;++k)local+=transform[4*i+k]*parent_location[k];
+      Check(std::abs(local)<1e-12,"measured camera origin maps to pinhole");}
+  }
   VisionGroundFrame ground;ground.available=true;ground.origin={0.,0.,0.};ground.forward={1.,0.,0.};ground.left={0.,-1.,0.};ground.normal={0.,0.,1.};
   ground.expected_world_to_camera={1.,0.,0.,-1.6,0.,1.,0.,0.,0.,0.,1.,-1.5,0.,0.,0.,1.};
   auto camera=ground.expected_world_to_camera;const auto value=j::parse(VisionFrameCalibration(ground,camera)).as_object();

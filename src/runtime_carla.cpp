@@ -505,9 +505,11 @@ VisionGroundFrame VisionGround(const cc::WorldSnapshot& snapshot,cc::Vehicle& ve
     const auto vector=[](const auto& v){return VisionVector{{v.x,v.y,v.z}};};
     const auto dot=[](const VisionVector& a,const VisionVector& b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];};
     const auto unit=[&](VisionVector v){const auto norm=std::sqrt(dot(v,v));if(!std::isfinite(norm)||norm<1e-9)throw std::runtime_error("plane");for(auto& n:v)n/=norm;return v;};
-    const auto road=waypoint->GetTransform();result.normal=unit(vector(road.GetUpVector()));
+    const auto pose=[](const auto& t,const VisionVector& offset=VisionVector{}){
+      return VisionCarlaWorldToLocal({t.location.x,t.location.y,t.location.z},{t.rotation.pitch,t.rotation.yaw,t.rotation.roll},offset);};
+    const auto road=waypoint->GetTransform();const auto road_pose=pose(road);result.normal=unit({road_pose[8],road_pose[9],road_pose[10]});
     if(result.normal[2]<.5)return result;
-    auto forward=vector(actor->transform.GetForwardVector());const auto off=dot(forward,result.normal);
+    const auto parent_pose=pose(actor->transform);auto forward=VisionVector{parent_pose[0],parent_pose[1],parent_pose[2]};const auto off=dot(forward,result.normal);
     for(unsigned i=0;i<3;++i)forward[i]-=off*result.normal[i];result.forward=unit(forward);
     const auto& f=result.forward;const auto& n=result.normal;result.left=unit({f[1]*n[2]-f[2]*n[1],f[2]*n[0]-f[0]*n[2],f[0]*n[1]-f[1]*n[0]});
     const auto base=vector(road.location);const auto location=vector(actor->transform.location);VisionVector displacement{};
@@ -517,13 +519,11 @@ VisionGroundFrame VisionGround(const cc::WorldSnapshot& snapshot,cc::Vehicle& ve
     // ground truth are sent to models. Local LibCarla map reads make no RPC.
     for(const double range:{15.,30.,75.,150.}){
       const auto patch=waypoint->GetNext(range);if(patch.empty()||patch.size()>16)return result;
-      for(const auto& point:patch){const auto transform=point->GetTransform();const auto normal=unit(vector(transform.GetUpVector()));
+      for(const auto& point:patch){const auto transform=point->GetTransform();const auto point_pose=pose(transform);const auto normal=unit({point_pose[8],point_pose[9],point_pose[10]});
         const auto p=vector(transform.location);VisionVector delta{};for(unsigned i=0;i<3;++i)delta[i]=p[i]-base[i];
         if(std::abs(dot(delta,result.normal))>.02||std::acos(std::clamp(dot(normal,result.normal),-1.,1.))>.5*3.141592653589793/180.)return result;}
     }
-    auto camera_location=carla::geom::Location{1.6f,0.f,1.5f};actor->transform.TransformPoint(camera_location);
-    const carla::geom::Transform expected{camera_location,actor->transform.rotation};const auto inverse=expected.GetInverseMatrix();
-    std::copy(inverse.begin(),inverse.end(),result.expected_world_to_camera.begin());result.available=true;return result;
+    result.expected_world_to_camera=pose(actor->transform,{1.6,0.,1.5});result.available=true;return result;
   }catch(const std::exception&){return {};}
 }
 #endif
@@ -700,7 +700,10 @@ void CollectVehicleState(cc::Client &client, cc::World &world,
       const auto image = std::dynamic_pointer_cast<carla::sensor::data::Image>(data);
       if (!capture || !image || image->GetWidth() != 1280 || image->GetHeight() != 720 ||
           image->size() != 1280 * 720 || std::abs(image->GetFOVAngle() - 50.0) > 0.01) return;
-      const auto native_pose=image->GetSensorTransform().GetInverseMatrix();VisionMatrix4 pose{};std::copy(native_pose.begin(),native_pose.end(),pose.begin());
+      VisionMatrix4 pose{};
+      try {const auto transform=image->GetSensorTransform();pose=VisionCarlaWorldToLocal(
+          {transform.location.x,transform.location.y,transform.location.z},{transform.rotation.pitch,transform.rotation.yaw,transform.rotation.roll});}
+      catch(const std::exception&){return;} // Invalid sensor pose cannot refresh pixels.
       capture->Image(image->GetFrame(), image->GetTimestamp(), std::string(
           reinterpret_cast<const char *>(image->data()), image->size() * sizeof(carla::sensor::data::Color)),pose);
     });

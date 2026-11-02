@@ -43,6 +43,22 @@ std::string Missing(const char* reason){return j::serialize(j::object{{"availabl
 }
 std::string VisionCalibrationId(){static const auto id=Digest(Document());return id;}
 std::string VisionCalibrationProfile(){static const auto profile=j::serialize(j::object{{"id",VisionCalibrationId()},{"document",Document()}});return profile;}
+VisionMatrix4 VisionCarlaWorldToLocal(const VisionVector& location,const VisionVector& rotation,const VisionVector& offset){
+  for(const auto& v:{location,rotation,offset})for(auto n:v)Require(std::isfinite(n));
+  constexpr double radians=3.14159265358979323846/180.;
+  const auto p=rotation[0]*radians,y=rotation[1]*radians,r=rotation[2]*radians;
+  const auto sp=std::sin(p),cp=std::cos(p),sy=std::sin(y),cy=std::cos(y),sr=std::sin(r),cr=std::cos(r);
+  // Columns: Unreal forward, right, up. This is the physical server pose,
+  // not a change to the generic SDK or any Main vehicle/control calculations.
+  const Matrix basis{{{cp*cy,cy*sp*sr-sy*cr,-cy*sp*cr-sy*sr},
+                      {cp*sy,sy*sp*sr+cy*cr,-sy*sp*cr+cy*sr},
+                      {sp,-cp*sr,cp*cr}}};
+  VisionVector origin=location;
+  for(unsigned i=0;i<3;++i)for(unsigned k=0;k<3;++k)origin[i]+=basis[i][k]*offset[k];
+  VisionMatrix4 inverse{};inverse[15]=1.;
+  for(unsigned i=0;i<3;++i){for(unsigned k=0;k<3;++k){inverse[4*i+k]=basis[k][i];inverse[4*i+3]-=basis[k][i]*origin[k];}}
+  return inverse;
+}
 std::string VisionFrameCalibration(const VisionGroundFrame& ground,const VisionMatrix4& camera){
   if(!ground.available)return Missing("PLANE_UNAVAILABLE");
   try{

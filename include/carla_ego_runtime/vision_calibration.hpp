@@ -12,6 +12,13 @@ struct VisionGroundFrame {
   VisionVector origin{},forward{},left{},normal{};
   VisionMatrix4 expected_world_to_camera{};
 };
+// CARLA sensor measurements carry Unreal's left-handed FRotator convention.
+// Use it explicitly: the installed SDK's sign-corrected convenience methods
+// are not the server's rigid attachment transform for nonzero pitch/roll.
+// Offset is in the parent's forward/right/up coordinates; no actor is queried.
+VisionMatrix4 VisionCarlaWorldToLocal(const VisionVector& location,
+                                    const VisionVector& rotation_degrees,
+                                    const VisionVector& rigid_offset={0.,0.,0.});
 // Complete immutable intrinsics/mount/model/projection profile, distinct from
 // the evaluated mapping of each physical image's actual pose/road plane.
 std::string VisionCalibrationProfile();
