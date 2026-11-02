@@ -14,6 +14,20 @@ import native_ui_sources as composition
 
 
 class NativeCompositionTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform=='darwin' and shutil.which('xcrun'),'macOS Swift required')
+    def test_actual_pull_reader_delivers_short_lines_without_waiting_for_more_bytes(self):
+        source=(ROOT/'tools/native/VisionDisplay.swift').read_text().split('final class VisionDisplayPanel')[0]
+        with tempfile.TemporaryDirectory(prefix='vision-pull-unit-') as raw:
+            root=Path(raw);child=root/'feed.py';main=root/'main.swift'
+            packet=dict(schemaVersion=1,kind='native-vision-display',sourceId='00000000-0000-4000-8000-000000000001',
+                state='UNAVAILABLE',reason='UNAVAILABLE',captureAgeMs=None,frame=None,image=None,visualization=None,serviceVersions=None)
+            child.write_text('import sys,json\nfor line in sys.stdin:\n assert line == "next\\n"\n print('+repr(json.dumps(packet))+',flush=True)\n')
+            main.write_text(source+'\nimport Darwin\nsignal(SIGPIPE,SIG_IGN)\nvar received=0\nlet feed=VisionFrameFeed(command:'+json.dumps([sys.executable,str(child)])+',source:"00000000-0000-4000-8000-000000000001"){ packet,_ in if packet != nil {received+=1} }\nlet until=Date().addingTimeInterval(2)\nwhile received<2 && Date()<until {RunLoop.current.run(until:Date().addingTimeInterval(0.02))}\nfeed.close()\nprecondition(received>=2,"PULL_READER_SHORT_LINE_STALL")\nprint("PASS short bounded native samples")\n')
+            result=subprocess.run(['xcrun','swiftc','-Onone','-module-cache-path',str(root/'cache'),str(main),'-o',str(root/'unit'),'-framework','AppKit'],capture_output=True,text=True,timeout=90)
+            self.assertEqual(result.returncode,0,result.stderr)
+            result=subprocess.run([str(root/'unit')],capture_output=True,text=True,timeout=8)
+            self.assertEqual(result.returncode,0,result.stderr);self.assertIn('PASS short bounded native samples',result.stdout)
+
     def test_profiles_share_only_the_control_core(self):
         health=composition.sources(ROOT,'health');vision=composition.sources(ROOT,'vision')
         self.assertEqual(set(health)&set(vision),{ROOT/'tools/native/DrivingCore.swift'})

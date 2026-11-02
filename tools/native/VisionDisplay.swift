@@ -223,6 +223,7 @@ final class VisionFrameFeed {
             // main-thread delivery. A producer cannot enqueue decode/UI jobs.
             queue.async { [weak self] in
                 guard let self = self else {return}
+                defer {try? pipe.fileHandleForReading.close()}
                 while !self.isStopped {
                     // Pace one read-only sample. Age includes the complete
                     // local request→Gateway→pipe→decode interval, including
@@ -254,7 +255,10 @@ final class VisionFrameFeed {
     private func sample(_ stream:FileHandle,requested:TimeInterval) -> Bool {
         buffer.removeAll(keepingCapacity:true)
         while !isStopped {
-            let data = (try? stream.read(upToCount:65536)) ?? Data()
+            // FileHandle.read(upToCount:) can wait for the requested length
+            // on a pipe. availableData returns the current bounded pipe chunk,
+            // so a complete short reply never waits for the next request.
+            let data = stream.availableData
             guard !data.isEmpty,buffer.count+data.count <= 2097153 else {return false}
             buffer.append(data)
             guard let newline=buffer.firstIndex(of:10) else {continue}
@@ -264,7 +268,7 @@ final class VisionFrameFeed {
         }
         return false
     }
-    func close() {lock.lock();stopped = true;latest = nil;lock.unlock();try? input?.close();input = nil;if let task = process,task.isRunning {task.terminate()};try? output?.close();output = nil}
+    func close() {lock.lock();stopped = true;latest = nil;lock.unlock();try? input?.close();input = nil;if let task = process,task.isRunning {task.terminate()};output = nil}
 }
 
 final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
