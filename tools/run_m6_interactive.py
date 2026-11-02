@@ -105,6 +105,7 @@ def wait_until_ready(process: Any, timeout: float, description: str) -> None:
 def keyboard_command(
     arguments: argparse.Namespace, socket_file: Path, token_file: Path,
     telemetry_command: Optional[list[str]] = None,
+    *, vision_source: Optional[str] = None,
 ) -> list[str]:
     bridge = [
         str(arguments.python),
@@ -120,6 +121,16 @@ def keyboard_command(
         str(arguments.keyboard_ui),
         shlex.join(bridge),
     ]
+    if vision_source is not None:
+        from uuid import UUID
+        if str(UUID(vision_source)) != vision_source or not telemetry_command or getattr(arguments,'scene_command',None):
+            raise ValueError('invalid native Vision composition')
+        assignment=getattr(arguments,'viss_assignment_socket',None)
+        connectivity=json.loads(getattr(arguments,'connectivity_command','null'))
+        if not assignment or not Path(assignment).is_absolute() or not isinstance(connectivity,list) or not connectivity or not all(isinstance(v,str) and v for v in connectivity):
+            raise ValueError('native Vision requires strict local assignment and connectivity')
+        feed=[str(arguments.python),str(TOOLS/'native_vision_feed.py'),'--socket',str(assignment),'--source-id',vision_source]
+        return result+[json.dumps(telemetry_command),json.dumps(connectivity),'[]',json.dumps(feed),vision_source]
     if telemetry_command:
         result.append(json.dumps(telemetry_command))
         if getattr(arguments, "connectivity_command", None):
@@ -147,6 +158,10 @@ def control_paths(control_directory: Path) -> tuple[Path, Path]:
 
 
 def run(arguments: argparse.Namespace, config: Dict[str, Any]) -> bool:
+    native_display=config.get('runtime',{}).get('vision_native_display',False)
+    if type(native_display) is not bool:raise ValueError('invalid native Vision selection')
+    vision_source=config['runtime'].get('vision_camera_source_id') if native_display else None
+    if native_display and not vision_source:raise ValueError('native Vision Source required')
     run_directory = arguments.run_directory
     run_directory.mkdir(parents=True, exist_ok=True)
     effective_config = run_directory / "configuration.json"
@@ -274,7 +289,7 @@ def run(arguments: argparse.Namespace, config: Dict[str, Any]) -> bool:
         print("[5/6] Opening Driving Control and Telemetry...", flush=True)
         keyboard = M5.CapturedProcess(
             "keyboard",
-            keyboard_command(arguments, socket_file, token_file, dashboard_command),
+            keyboard_command(arguments, socket_file, token_file, dashboard_command,vision_source=vision_source),
             log,
             "keyboard_ui_ready",
             echo=True,

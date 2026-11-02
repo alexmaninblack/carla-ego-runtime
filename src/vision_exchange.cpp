@@ -98,16 +98,32 @@ void Assessment(const j::value& value){
   const auto& timings=o.at("timingsMs");Require(timings.is_object()&&!timings.as_object().empty()&&timings.as_object().size()<=12);
   for(const auto& item:timings.as_object()){Label(j::value(item.key()));Number(item.value(),0,60000);}
 }
+void Visualization(const j::value& value){
+  const auto& v=Fields(value,{"pathValid","path","detectionsValid","detections"});
+  const bool pv=Boolean(v.at("pathValid")),dv=Boolean(v.at("detectionsValid"));
+  Require(v.at("path").is_array()&&v.at("path").as_array().size()<=64);
+  Require(pv==!v.at("path").as_array().empty());
+  for(const auto& p:v.at("path").as_array()){
+    Require(p.is_array()&&p.as_array().size()==2);Number(p.as_array()[0],0,1280);Number(p.as_array()[1],0,720);}
+  Require(v.at("detections").is_array()&&v.at("detections").as_array().size()<=128);
+  Require(dv||v.at("detections").as_array().empty());
+  for(const auto& d:v.at("detections").as_array()){
+    const auto& row=Fields(d,{"box","score","classId"});const auto& b=row.at("box");
+    Require(b.is_array()&&b.as_array().size()==4);const auto& a=b.as_array();
+    const auto x1=Number(a[0],0,1280),y1=Number(a[1],0,720),x2=Number(a[2],0,1280),y2=Number(a[3],0,720);
+    Require(x1<x2&&y1<y2);Number(row.at("score"),0,1);Require(Integer(row.at("classId"))<=3);
+  }
+}
 j::value FrameReference(const j::object& meta){return j::object{{"frame",meta.at("frame")},{"simulationTimeNs",meta.at("simulationTimeNs")},
   {"sensorSimulationTimeNs",meta.at("sensorSimulationTimeNs")},{"sha256",meta.at("sha256")}};}
 }
 
 VisionExchange::VisionExchange(std::string source):source_(std::move(source)){Require(IsCanonicalUuid(source_));}
 void VisionExchange::Open(std::string epoch){Require(IsCanonicalUuid(epoch));std::lock_guard lock(mutex_);epoch_=std::move(epoch);records_.clear();
-  latest_.clear();mark_.clear();producer_epoch_.clear();binding_.clear();sequence_=0;frame_=0;simulation_time_=-1;rate_count_=0;}
-void VisionExchange::Close(){std::lock_guard lock(mutex_);epoch_.clear();records_.clear();latest_.clear();mark_.clear();facts_.clear();}
+  latest_.clear();visualization_.clear();mark_.clear();producer_epoch_.clear();binding_.clear();sequence_=0;frame_=0;simulation_time_=-1;rate_count_=0;}
+void VisionExchange::Close(){std::lock_guard lock(mutex_);epoch_.clear();records_.clear();latest_.clear();visualization_.clear();mark_.clear();facts_.clear();}
 void VisionExchange::Snapshot(std::uint64_t frame,std::int64_t ns,double speed){if(ns<0||!std::isfinite(speed)||speed<0||speed>120)return;
-  std::lock_guard lock(mutex_);if(!facts_.empty()&&(frame<=facts_.back().frame||ns<=facts_.back().time)){facts_.clear();records_.clear();latest_.clear();}
+  std::lock_guard lock(mutex_);if(!facts_.empty()&&(frame<=facts_.back().frame||ns<=facts_.back().time)){facts_.clear();records_.clear();latest_.clear();visualization_.clear();}
   facts_.push_back({frame,ns,speed});if(facts_.size()>128)facts_.pop_front();}
 void VisionExchange::Capture(std::string metadata,Clock::time_point acquired,std::string calibration){
   const auto meta=Parse(metadata).as_object();std::lock_guard lock(mutex_);if(epoch_.empty()||String(meta.at("sourceEpoch"))!=epoch_)return;
@@ -130,9 +146,20 @@ std::optional<std::string> VisionExchange::Context(std::string_view source,std::
   return {};
 }
 std::string VisionExchange::Publish(std::string_view raw){
-  const auto value=Parse(raw);Assessment(value);const auto& o=value.as_object();const auto& b=o.at("binding").as_object();
+  const auto incoming=Parse(raw);j::value value=incoming;std::string visualization;
+  if(incoming.is_object()&&incoming.as_object().contains("kind")&&incoming.as_object().at("kind")=="assessment-display"){
+    const auto& envelope=Fields(incoming,{"schemaVersion","kind","assessment","visualization"});
+    Require(Integer(envelope.at("schemaVersion"))==2);Visualization(envelope.at("visualization"));
+    value=envelope.at("assessment");visualization=j::serialize(envelope.at("visualization"));
+  }
+  Assessment(value);const auto& o=value.as_object();const auto& b=o.at("binding").as_object();
+  bool display_valid=false;
+  if(!visualization.empty()){const auto v=j::parse(visualization).as_object();display_valid=Boolean(v.at("pathValid"))||Boolean(v.at("detectionsValid"));}
+  Require(!display_valid||o.at("state")=="AVAILABLE");
+  if(!visualization.empty()&&String(o.at("state"))!="AVAILABLE"){
+    const auto v=j::parse(visualization).as_object();Require(!Boolean(v.at("pathValid"))&&!Boolean(v.at("detectionsValid")));}
   const auto& producer=o.at("producer").as_object();const auto& current=o.at("frames").as_array()[1].as_object();
-  const auto producer_epoch=String(producer.at("epoch"));const auto sequence=Integer(producer.at("sequence"));const auto semantic=Digest(value);
+  const auto producer_epoch=String(producer.at("epoch"));const auto sequence=Integer(producer.at("sequence"));const auto semantic=Digest(incoming);
   std::lock_guard lock(mutex_);Require(!epoch_.empty()&&String(b.at("sourceId"))==source_&&String(b.at("sourceEpoch"))==epoch_);
   if(producer_epoch==producer_epoch_&&sequence==sequence_){Require(mark_==semantic);return "IDEMPOTENT";}
   if(producer_epoch==producer_epoch_)Require(sequence>sequence_);
@@ -144,18 +171,23 @@ std::string VisionExchange::Publish(std::string_view raw){
     for(const auto& record:records_)if(Clock::now()-record.acquired<=std::chrono::seconds(1)){
       const auto c=j::parse(record.context).as_object();
       if(c.at("frame")==frame&&c.at("binding").as_object().at("calibrationId")==b.at("calibrationId")){
-        if(Boolean(o.at("lead").as_object().at("valid"))||Boolean(o.at("path").as_object().at("valid"))||Boolean(o.at("plan").as_object().at("valid")))
+        if(display_valid||Boolean(o.at("lead").as_object().at("valid"))||Boolean(o.at("path").as_object().at("valid"))||Boolean(o.at("plan").as_object().at("valid")))
           Require(Boolean(c.at("calibration").as_object().at("available"))&&c.at("calibration").as_object().at("profile").as_object().at("id")==b.at("calibrationId"));
         if(Boolean(o.at("plan").as_object().at("valid")))Require(Boolean(c.at("dynamics").as_object().at("available"))&&Boolean(c.at("vehicleProfile").as_object().at("available")));
         matched=true;capture=record.acquired;break;}}
     Require(matched);
   }
   const auto now=Clock::now();if(rate_count_==0||now-rate_start_>=std::chrono::seconds(1)){rate_start_=now;rate_count_=0;}
-  Require(rate_count_<10);++rate_count_;latest_=j::serialize(value);received_=capture;mark_=semantic;producer_epoch_=producer_epoch;sequence_=sequence;
+  Require(rate_count_<10);++rate_count_;latest_=j::serialize(value);visualization_=std::move(visualization);received_=capture;mark_=semantic;producer_epoch_=producer_epoch;sequence_=sequence;
   frame_=Integer(current.at("frame"));simulation_time_=static_cast<std::int64_t>(Integer(current.at("simulationTimeNs")));binding_=Digest(o.at("binding"));return "CURRENT";
 }
 std::optional<std::string> VisionExchange::Latest() const{
   std::lock_guard lock(mutex_);if(epoch_.empty()||latest_.empty()||Clock::now()-received_>std::chrono::seconds(1))return {};return latest_;
+}
+std::optional<std::string> VisionExchange::Display() const{
+  std::lock_guard lock(mutex_);
+  if(epoch_.empty()||latest_.empty()||visualization_.empty()||Clock::now()-received_>std::chrono::seconds(1))return {};
+  return j::serialize(j::object{{"schemaVersion",2},{"kind","assessment-display"},{"assessment",j::parse(latest_)},{"visualization",j::parse(visualization_)}});
 }
 std::string VisionExchange::Observation() const{
   std::lock_guard lock(mutex_);

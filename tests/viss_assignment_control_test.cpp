@@ -283,7 +283,8 @@ int main() {
         io_context, {socket_file}, socket_state, [] { return 0; },
         [] { return VissActiveRoleCounts{}; },
         [&mutation_called](VissAssignmentMutation) { mutation_called = true; },
-        []{return std::string(R"({"schemaVersion":1,"state":"UNAVAILABLE","reason":"WAITING_FOR_ANALYSIS"})");});
+        []{return std::string(R"({"schemaVersion":1,"state":"UNAVAILABLE","reason":"WAITING_FOR_ANALYSIS"})");},
+        []{return std::string(R"({"schemaVersion":1,"kind":"native-vision-display","state":"UNAVAILABLE"})");});
     control.Start();
     struct stat socket_status{};
     Check(lstat(socket_file.c_str(), &socket_status) == 0 &&
@@ -311,6 +312,20 @@ int main() {
     Check(!mutation_called, "status does not mutate assignment");
     Check(response.contains("vision")&&response.at("vision").as_object().at("reason")=="WAITING_FOR_ANALYSIS",
           "Vision observation reuses same owner-only status socket without mutation");
+    auto native_read=[&](const std::string& request){
+      LocalSocket::socket client(client_context);client.connect(LocalSocket::endpoint(socket_file));
+      asio::write(client,asio::buffer(request+"\n"));asio::streambuf reply;boost::system::error_code error;
+      asio::read_until(client,reply,'\n',error);if(error)return std::string{};
+      std::istream input(&reply);std::string raw;std::getline(input,raw);return raw;
+    };
+    const auto native_payload=native_read(R"({"schemaVersion":1,"action":"vision-display","requestId":"native-1"})");
+    auto native_response=Parse(native_payload);
+    Check(native_response.size()==4&&native_response.at("requestId")=="native-1"
+      &&native_response.at("display").as_object().at("state")=="UNAVAILABLE","native getter has its separate closed response");
+    Check(!mutation_called&&socket_state.generation()==2,"native read cannot mutate assignment");
+    Check(native_read(R"({"schemaVersion":1,"action":"vision-display","requestId":"bad","extra":true})").empty(),"native unknown fields close without pixels");
+    Check(native_read(R"({"schemaVersion":1,"action":"vision-display","action":"vision-display","requestId":"bad"})").empty(),"native duplicate action rejected");
+    Check(native_read(R"({"schemaVersion":true,"action":"vision-display","requestId":"bad"})").empty(),"native boolean schema rejected");
 
     asio::post(io_context, [&control] { control.Stop(); });
     server_thread.join();

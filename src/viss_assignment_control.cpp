@@ -434,11 +434,11 @@ public:
   Impl(asio::io_context &io_context, VissAssignmentControlConfig config,
        VissAssignmentState &state, FrameProvider frame_provider,
        ActiveCountsProvider active_counts_provider,
-       MutationHandler mutation_handler,ObservationProvider vision_observation)
+       MutationHandler mutation_handler,ObservationProvider vision_observation,ObservationProvider vision_display)
       : config_(std::move(config)), state_(state),
         frame_provider_(std::move(frame_provider)),
         active_counts_provider_(std::move(active_counts_provider)),
-        mutation_handler_(std::move(mutation_handler)),vision_observation_(std::move(vision_observation)), acceptor_(io_context) {
+        mutation_handler_(std::move(mutation_handler)),vision_observation_(std::move(vision_observation)),vision_display_(std::move(vision_display)), acceptor_(io_context) {
     if (!frame_provider_ || !active_counts_provider_ || !mutation_handler_) {
       throw std::invalid_argument("VISS assignment callbacks are required");
     }
@@ -517,7 +517,7 @@ private:
   class Connection : public std::enable_shared_from_this<Connection> {
   public:
     Connection(LocalSocket::socket socket, Impl &owner)
-        : socket_(std::move(socket)), input_(kMaximumRequestBytes + 2),
+        : socket_(std::move(socket)), deadline_(socket_.get_executor()), input_(kMaximumRequestBytes + 2),
           owner_(owner) {}
 
     void Start() {
@@ -538,7 +538,9 @@ private:
         return;
       }
       finished_ = true;
+      if(display_){owner_.display_active_=false;display_=false;}
       boost::system::error_code ignored;
+      deadline_.cancel();
       socket_.cancel(ignored);
       socket_.shutdown(LocalSocket::socket::shutdown_both, ignored);
       socket_.close(ignored);
@@ -555,6 +557,28 @@ private:
       std::istream stream(&input_);
       std::string request;
       std::getline(stream, request);
+      // Separate bounded native-only read over the existing same-UID socket.
+      // Never enlarge assignment/status responses or add a mutation action.
+      boost::system::error_code parse_error;
+      const auto parsed=json::parse(request,parse_error);
+      if(!parse_error&&parsed.is_object()&&parsed.as_object().contains("action")
+          &&parsed.as_object().at("action")=="vision-display"){
+        const auto& o=parsed.as_object();
+        if(HasDuplicateOrEscapedObjectKey(request)||!ExactKeys(o,{"schemaVersion","action","requestId"})
+            ||UnsignedInteger(o.if_contains("schemaVersion"))!=1||!o.at("requestId").is_string()
+            ||!IsBoundedRequestId(AsString(o.at("requestId").as_string()))
+            ||!owner_.vision_display_||owner_.display_active_){Stop();return;}
+        owner_.display_active_=true;display_=true;
+        deadline_.expires_after(std::chrono::seconds(2));
+        deadline_.async_wait([self=shared_from_this()](boost::system::error_code error){if(!error)self->Stop();});
+        try{
+          output_=json::serialize(json::object{{"schemaVersion",1},{"requestId",o.at("requestId")},
+            {"result","ACCEPTED"},{"display",json::parse(owner_.vision_display_())}})+"\n";
+        }catch(const std::exception&){Stop();return;}
+        if(output_.size()>2097152){Stop();return;}
+        asio::async_write(socket_,asio::buffer(output_),[self=shared_from_this()](boost::system::error_code,std::size_t){self->Stop();});
+        return;
+      }
       const auto reply = owner_.state_.HandleRequest(
           request, owner_.frame_provider_(), owner_.active_counts_provider_());
       if (reply.mutation != VissAssignmentMutation::None) {
@@ -577,6 +601,8 @@ private:
     }
 
     LocalSocket::socket socket_;
+    asio::steady_timer deadline_;
+    bool display_=false;
     asio::streambuf input_;
     Impl &owner_;
     std::string output_;
@@ -629,6 +655,8 @@ private:
   ActiveCountsProvider active_counts_provider_;
   MutationHandler mutation_handler_;
   ObservationProvider vision_observation_;
+  ObservationProvider vision_display_;
+  bool display_active_=false;
   LocalSocket::acceptor acceptor_;
   std::set<std::shared_ptr<Connection>> connections_;
   struct stat owned_socket_{};
@@ -640,10 +668,10 @@ VissAssignmentControl::VissAssignmentControl(
     boost::asio::io_context &io_context, VissAssignmentControlConfig config,
     VissAssignmentState &state, FrameProvider frame_provider,
     ActiveCountsProvider active_counts_provider,
-    MutationHandler mutation_handler,ObservationProvider vision_observation)
+    MutationHandler mutation_handler,ObservationProvider vision_observation,ObservationProvider vision_display)
     : impl_(std::make_unique<Impl>(
           io_context, std::move(config), state, std::move(frame_provider),
-          std::move(active_counts_provider), std::move(mutation_handler),std::move(vision_observation))) {}
+          std::move(active_counts_provider), std::move(mutation_handler),std::move(vision_observation),std::move(vision_display))) {}
 
 VissAssignmentControl::~VissAssignmentControl() = default;
 void VissAssignmentControl::Start() { impl_->Start(); }

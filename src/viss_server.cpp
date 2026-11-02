@@ -123,6 +123,9 @@ public:
           OnAssignmentMutation(mutation);
         },(config_.vision_camera && config_.vision_context_read && config_.vision_assessment_publish)
             ? VissAssignmentControl::ObservationProvider([this]{return config_.vision_camera->exchange()->Observation();})
+            : VissAssignmentControl::ObservationProvider{},
+          (config_.vision_camera && config_.vision_context_read && config_.vision_assessment_publish)
+            ? VissAssignmentControl::ObservationProvider([this]{return config_.vision_camera->NativeDisplay();})
             : VissAssignmentControl::ObservationProvider{});
   }
 

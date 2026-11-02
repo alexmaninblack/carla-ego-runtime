@@ -132,10 +132,12 @@ def build_keyboard_app(arguments: argparse.Namespace) -> Path:
     app = arguments.keyboard_app
     executable = app / "Contents" / "MacOS" / "KeyboardControl"
     info = app / "Contents" / "Info.plist"
-    source_mtime = max(
-        arguments.keyboard_source.stat().st_mtime,
-        arguments.keyboard_info.stat().st_mtime,
-    )
+    source_list = [arguments.keyboard_source]
+    source_manifest = arguments.keyboard_source.parent / 'native_ui_sources.py'
+    if source_manifest.is_file():
+        selection = load_module('m61_native_sources', source_manifest)
+        source_list = selection.sources(arguments.keyboard_source.parent.parent, 'health')
+    source_mtime = max(p.stat().st_mtime for p in [*source_list, arguments.keyboard_info])
     if (
         executable.exists()
         and info.exists()
@@ -147,7 +149,7 @@ def build_keyboard_app(arguments: argparse.Namespace) -> Path:
         "xcrun",
         "swiftc",
         "-O",
-        str(arguments.keyboard_source),
+        *map(str, source_list),
         "-o",
         str(executable),
         "-framework",

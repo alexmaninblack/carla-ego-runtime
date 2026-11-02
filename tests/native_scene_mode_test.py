@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from native_source_test_support import health_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "macOS Swift required")
 class NativeSceneModeTests(unittest.TestCase):
     def test_known_preflight_rejection_is_not_an_uncertain_motion_result(self):
-        source = (ROOT / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         projection = "func scenePreflightMessage(" + source.split("func scenePreflightMessage(", 1)[1].split("// End preflight projection.", 1)[0]
         assertions = r'''
 let rejected: [String: Any] = ["operation": "simulation.return-to-road", "state": "BLOCKED",
@@ -36,7 +37,7 @@ print("PASS preflight rejection projection")
             self.assertIn("PASS preflight rejection projection", result.stdout)
 
     def test_confirmed_modes_and_uncertain_receipts(self):
-        source = (ROOT / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         projection = "func confirmedSceneMode(" + source.split("func confirmedSceneMode(", 1)[1].split("// End receipt projection.", 1)[0]
         assertions = r'''
 func receipt(_ kind: String, _ state: String = "COMPLETED") -> [String: Any] {

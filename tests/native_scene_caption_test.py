@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from native_source_test_support import health_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("xcrun"), "macOS Swift required")
 class NativeSceneCaptionTests(unittest.TestCase):
     def test_maneuver_copy_does_not_misidentify_tire_or_freeze_the_models(self):
-        source = (ROOT / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         self.assertIn("VEHICLE CONTROLLED BY THE ACTIVE TEST MANEUVER", source)
         self.assertNotIn("VEHICLE CONTROLLED BY THE BRAKE-EVENT STATE MACHINE", source)
         self.assertIn(r"Real \(kind) maneuver · no model Reset", source)
@@ -20,7 +21,7 @@ class NativeSceneCaptionTests(unittest.TestCase):
         self.assertNotIn("maneuver · models unchanged", source)
 
     def test_caption_stays_in_gap_and_does_not_claim_current_manual_mode(self):
-        source = (ROOT / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         prefix = source.split("final class TelemetryView:", 1)[0]
         assertions = r'''
 let view = ControlView(frame: NSRect(x: 0, y: 0, width: 520, height: 600))

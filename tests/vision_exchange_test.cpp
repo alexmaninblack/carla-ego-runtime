@@ -49,5 +49,37 @@ int main(){try{
   Check(exchange->Publish(j::serialize(value))=="IDEMPOTENT"&&!exchange->Latest(),"duplicate cannot revive stale display");
   camera.Close();Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"detach clears");Reject([&]{exchange->Publish(j::serialize(value));});
   observation=j::parse(exchange->Observation()).as_object();Check(observation.at("reason")=="SOURCE_NOT_SELECTED"&&observation.at("reference").is_null(),"detach clears public reference");
-  std::cout<<"Vision exact physical context, schema/replay/absence/expiry/detach units: PASS\n";return 0;
+  VisionCameraFrames native(source,true);native.Open(1,0);const auto native_epoch=native.epoch();
+  const auto calibration=j::serialize(j::object{{"available",true},{"profile",j::object{{"id",native.calibration_id()}}}});
+  Check(native.Publish(1,100000000,100000000,"one",native_epoch,std::chrono::steady_clock::now(),calibration),"native display first");
+  auto na=j::parse(native.Latest(0)->metadata).as_object();
+  Check(native.Publish(2,200000000,200000000,"two",native_epoch,std::chrono::steady_clock::now(),calibration),"native display second");
+  auto nb=j::parse(native.Latest(1)->metadata).as_object();
+  Check(native.Publish(3,300000000,300000000,"newer",native_epoch,std::chrono::steady_clock::now(),calibration),"newer camera precedes old result");
+  auto nv=value;auto nbind=nv.at("binding").as_object();nbind["sourceEpoch"]=native_epoch;nbind["calibrationId"]=native.calibration_id();nv["binding"]=nbind;
+  nv["frames"]=j::array{Frame(na),Frame(nb)};nv["state"]="AVAILABLE";nv["reason"]="CURRENT";
+  const j::object visual{{"pathValid",true},{"path",j::array{j::array{100.,200.},j::array{300.,400.}}},
+    {"detectionsValid",true},{"detections",j::array{j::object{{"box",j::array{10.,20.,30.,40.}},{"score",.8},{"classId",1}}}}};
+  j::object envelope{{"schemaVersion",2},{"kind","assessment-display"},{"assessment",nv},{"visualization",visual}};
+  Check(native.exchange()->Publish(j::serialize(envelope))=="CURRENT","strict native display envelope accepted");
+  auto display=j::parse(native.NativeDisplay()).as_object();
+  Check(display.at("state")=="AVAILABLE"&&display.at("frame").as_object().at("frame")==2
+    &&display.at("image").as_object().at("base64")=="dHdv","exact processed image, never newer frame");
+  Check(display.at("visualization")==visual,"actual bounded annotations preserved");
+  const auto browser=native.exchange()->Observation();
+  Check(browser.find("detections")==std::string::npos&&browser.find("base64")==std::string::npos
+    &&browser.find(source)==std::string::npos&&browser.find(native_epoch)==std::string::npos,"native display never widens browser DTO");
+  auto changed=envelope;changed.at("visualization").as_object()["path"]=j::array{j::array{50.,100.}};
+  Reject([&]{native.exchange()->Publish(j::serialize(changed));});
+  auto invalid=envelope;invalid.at("assessment").as_object()["state"]="UNAVAILABLE";
+  Reject([&]{native.exchange()->Publish(j::serialize(invalid));});
+  for(unsigned i=4;i<=23;++i)Check(native.Publish(i,i*100000000LL,i*100000000LL,std::string(524288,'x'),native_epoch),"bounded display replacements");
+  Check(native.DisplayRetainedBytes()<=8388608,"independent display cache byte bound");
+  display=j::parse(native.NativeDisplay()).as_object();
+  Check(display.at("state")=="IMAGE_ONLY"&&display.at("visualization").is_null()&&display.at("frame").as_object().at("frame")==23,
+    "evicted analyzed frame clears overlays, never reuses them on new pixels");
+  Check(!native.Publish(1,100000000,100000000,"regression",native_epoch)&&native.DisplayRetainedBytes()==0
+    &&j::parse(native.NativeDisplay()).as_object().at("image").is_null(),"regression clears native presentation cache");
+  native.Close();Check(native.DisplayRetainedBytes()==0&&j::parse(native.NativeDisplay()).as_object().at("image").is_null(),"close clears native pixels");
+  std::cout<<"Vision exact physical context, native matched display, schema/replay/absence/expiry/detach units: PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -39,6 +40,8 @@ public:
   std::string calibration_id() const;
   std::shared_ptr<VisionExchange> exchange() const { return exchange_; }
   bool services() const { return services_; }
+  std::string NativeDisplay() const;
+  std::size_t DisplayRetainedBytes() const;
 
 private:
   mutable std::mutex mutex_;
@@ -52,6 +55,10 @@ private:
   std::shared_ptr<const VisionJpegFrame> latest_;
   // Cancelled old-session writes also count until their callbacks release.
   std::vector<std::weak_ptr<const VisionJpegFrame>> retained_;
+  // Separate host-only presentation cache; never allocated to Camera readers.
+  mutable std::deque<VisionJpegFrame> display_;
+  mutable std::size_t display_bytes_=0;
+  void PruneDisplay(std::chrono::steady_clock::time_point now) const;
 };
 
 } // namespace carla_ego_runtime

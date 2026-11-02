@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from native_source_test_support import health_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
                      "macOS Swift required")
 class NativeMotionStatusTests(unittest.TestCase):
     def test_speed_and_motion_use_the_same_accepted_sample(self):
-        source = (ROOT / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         view = "final class TelemetryView:" + source.split(
             "final class TelemetryView:", 1)[1].split(
             "final class DrivingWorkspace:", 1)[0]
@@ -25,6 +26,7 @@ class NativeMotionStatusTests(unittest.TestCase):
         # their implementation or the production native application's API.
         view = view.replace("private func value(", "func value(")
         view = view.replace("private var motionText:", "var motionText:")
+        panel_protocol = "protocol DrivingDisplayPanel:" + source.split("protocol DrivingDisplayPanel:", 1)[1].split("struct DrivingComposition", 1)[0]
         checks = r'''
 let view = TelemetryView(frame: NSRect(x: 0, y: 0, width: 500, height: 470))
 func sample(_ speed: String?, _ mode: String = "SCENARIO",
@@ -82,10 +84,10 @@ print("PASS 20000 sample transitions and missing/reset/stale/invalid-input cases
             harness.write_text(
                 "import AppKit\nimport Foundation\nimport Darwin\n"
                 "func jsonLine(_ event: String, fields: [String: Any] = [:]) {}\n"
-                + view + checks)
+                + panel_protocol + view + checks)
             binary = temp / "motion-test"
             compiled = subprocess.run(
-                ["xcrun", "swiftc", "-O", "-module-cache-path", str(temp / "cache"),
+                ["xcrun", "swiftc", "-Onone", "-module-cache-path", str(temp / "cache"),
                  str(harness), "-o", str(binary), "-framework", "AppKit"],
                 text=True, capture_output=True, timeout=90)
             self.assertEqual(compiled.returncode, 0, compiled.stderr)

@@ -76,7 +76,8 @@ public:
                         FrameProvider frame_provider,
                         ActiveCountsProvider active_counts_provider,
                         MutationHandler mutation_handler,
-                        ObservationProvider vision_observation = {});
+                        ObservationProvider vision_observation = {},
+                        ObservationProvider vision_display = {});
   ~VissAssignmentControl();
 
   VissAssignmentControl(const VissAssignmentControl &) = delete;

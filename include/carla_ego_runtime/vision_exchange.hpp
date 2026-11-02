@@ -22,6 +22,8 @@ public:
   std::optional<std::string> Context(std::string_view source,std::string_view epoch,std::uint64_t frame) const;
   std::string Publish(std::string_view assessment);
   std::optional<std::string> Latest() const;
+  // Exact native-only v2 display envelope; no browser projection change.
+  std::optional<std::string> Display() const;
   // Bounded identity-free projection through the existing Source status owner.
   std::string Observation() const;
 private:
@@ -32,7 +34,7 @@ private:
   std::string epoch_;
   std::deque<Fact> facts_;
   std::deque<Record> records_;
-  std::string latest_,mark_,producer_epoch_,binding_,hash_;
+  std::string latest_,visualization_,mark_,producer_epoch_,binding_,hash_;
   std::uint64_t sequence_=0,frame_=0;
   std::int64_t simulation_time_=-1;
   std::chrono::steady_clock::time_point received_,rate_start_;

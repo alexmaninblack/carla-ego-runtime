@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from native_source_test_support import health_source
 from unittest import mock
 
 
@@ -32,7 +33,7 @@ M6_RUNNER = load_module("m6_acceptance_tested", REPOSITORY / "tools" / "run_m6.p
 
 class M61ToolTests(unittest.TestCase):
     def test_native_advisory_uses_only_allowlisted_dashboard_contract_and_fails_closed(self):
-        source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
+        source = health_source()
         self.assertIn('guard dataState == "LIVE", let raw = (sample["advisory"] as? [String: String])?[team]', source)
         self.assertIn('"INSPECTION_RECOMMENDED": "Inspection recommended"', source)
         self.assertIn('"TIRE_REPLACEMENT_RECOMMENDED": "Replacement recommended"', source)
@@ -41,7 +42,7 @@ class M61ToolTests(unittest.TestCase):
         self.assertIn('][raw] ?? "Unavailable"', source)
 
     def test_stationary_manual_ready_does_not_emit_focus_stop_or_neutral_commands(self):
-        source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
+        source = health_source()
         self.assertIn('awaitingOperator = selected == "manual" && reason == "manual_ready"', source)
         self.assertIn('brake = awaitingOperator ? 1 : 0', source)
         self.assertLess(source.index('if awaitingOperator || sceneBusy { return }'), source.index('if mode == "manual" && !(window?'))
@@ -49,7 +50,7 @@ class M61ToolTests(unittest.TestCase):
         self.assertIn('mode == "manual" && !awaitingOperator { pressed.insert', source)
 
     def test_keyboard_directions_are_arranged_as_a_cross(self):
-        source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
+        source = health_source()
 
         def origin(name):
             match = re.search(
@@ -70,12 +71,12 @@ class M61ToolTests(unittest.TestCase):
         self.assertGreater(steer_right[0], throttle[0])
 
     def test_status_and_actions_use_centered_card_text(self):
-        source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
+        source = health_source()
         self.assertIn("centeredText(statusDetail", source)
         self.assertIn("centeredText(title, in: rect", source)
 
     def test_live_handover_ui_has_explicit_modes_and_hybrid_scenario(self):
-        source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
+        source = health_source()
         self.assertIn('onMode?("manual")', source)
         self.assertIn('onMode?("autopilot")', source)
         self.assertIn('onMode?("safe_stop")', source)
@@ -144,6 +145,17 @@ class M61ToolTests(unittest.TestCase):
         self.assertIn("protocol_version=3", source)
         self.assertIn('server_mode != current_mode', source)
 
+    def test_native_vision_selection_is_explicit_read_only_and_not_a_health_scene(self):
+        import json
+        arguments=type('Arguments',(),dict(python=Path('/fixture/python'),keyboard_ui=Path('/fixture/VisionDrivingControl'),
+            connectivity_command=json.dumps(['/fixture/democtl','vehicle','connectivity']),viss_assignment_socket=Path('/private/fixture/assign.sock')))()
+        source='00000000-0000-4000-8000-000000000001'
+        result=RUNNER.keyboard_command(arguments,Path('s'),Path('t'),['monitor'],vision_source=source)
+        self.assertEqual(len(result),7);self.assertEqual(result[4],'[]');self.assertEqual(result[6],source)
+        feed=json.loads(result[5]);self.assertIn('native_vision_feed.py',feed[1]);self.assertNotIn('--token',feed)
+        arguments.scene_command=json.dumps(['health-scene'])
+        with self.assertRaises(ValueError):RUNNER.keyboard_command(arguments,Path('s'),Path('t'),['monitor'],vision_source=source)
+
     def test_scene_helper_is_a_separate_trusted_argv_not_shell_suffix(self):
         import json
         arguments=type("Arguments",(),dict(python=Path("python"),keyboard_ui=Path("KeyboardControl"),
@@ -153,7 +165,7 @@ class M61ToolTests(unittest.TestCase):
         self.assertEqual(["/fixture/democtl","simulation"],json.loads(command[4]))
         arguments.scene_command='{"shell":"arbitrary"}'
         with self.assertRaises(ValueError):RUNNER.keyboard_command(arguments,Path("s"),Path("t"),["monitor"])
-        source=(REPOSITORY/"tools/KeyboardControl.swift").read_text()
+        source=health_source()
         self.assertIn('view.pressed.removeAll()',source)
         self.assertIn('if awaitingOperator || sceneBusy { return }',source)
         self.assertIn('["return-to-road","--target","test"]',source)
@@ -161,7 +173,7 @@ class M61ToolTests(unittest.TestCase):
         self.assertIn('scenePendingKind',source)
 
     def test_scene_completion_reconciles_the_banner_from_confirmed_receipt(self):
-        source = (REPOSITORY / "tools/KeyboardControl.swift").read_text()
+        source = health_source()
         completion = source.split('func requestScene(', 1)[1].split('func startTelemetry()', 1)[0]
         self.assertIn('confirmedSceneMode(result, kind: kind)', completion)
         self.assertIn('self.view.setMode(mode.mode, reason: mode.reason)', completion)
