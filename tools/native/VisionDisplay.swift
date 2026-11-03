@@ -4,6 +4,7 @@ import AppKit
 import CryptoKit
 import ImageIO
 import CoreFoundation
+import CoreText
 
 enum VisionDisplayError: Error { case invalid }
 
@@ -154,7 +155,36 @@ struct VisionDisplayPacket {
     }
 }
 
+// Avoid NSFont/NSString's implicit attributed-font conversion during every
+// redraw. The retained crash was in that AppKit -> CoreText ApplyFont path,
+// drawing the constant panel title. Keep concrete CTFont attributes and a
+// fixed number of replacement slots; changing frame/age text cannot grow a
+// font/layout cache. This is display-only and has no control connection.
+final class VisionTextRenderer {
+    private let fonts: [Int: CTFont] = Dictionary(uniqueKeysWithValues:
+        [11,12,13,14,16].map { ($0, CTFontCreateWithName("Menlo-Regular" as CFString,CGFloat($0),nil)) })
+    private var lines: [Int: (String,Int,CGColor,CTLine)] = [:]
+    var cachedLineCount: Int { lines.count }
+    func draw(_ value:String,slot:Int,in rect:CGRect,size:Int,color:CGColor,context:CGContext?) {
+        guard Thread.isMainThread,(0..<8).contains(slot),value.utf8.count<=256,
+              let font=fonts[size],let context=context,rect.width>0,rect.height>0,
+              [rect.origin.x,rect.origin.y,rect.width,rect.height].allSatisfy({$0.isFinite}) else {return}
+        let line: CTLine
+        if let old=lines[slot],old.0==value,old.1==size,old.2==color {line=old.3}
+        else {
+            let attributes:[CFString:Any]=[kCTFontAttributeName:font,kCTForegroundColorAttributeName:color]
+            guard let text=CFAttributedStringCreate(nil,value as CFString,attributes as CFDictionary) else {return}
+            line=CTLineCreateWithAttributedString(text);lines[slot]=(value,size,color,line)
+        }
+        context.saveGState();defer {context.restoreGState()}
+        context.clip(to:rect);context.translateBy(x:rect.minX,y:rect.minY+CGFloat(size))
+        context.scaleBy(x:1,y:-1);context.textMatrix = .identity;context.textPosition = .zero
+        CTLineDraw(line,context)
+    }
+}
+
 final class VisionCameraView: NSView {
+    private let labels = VisionTextRenderer()
     var packet: VisionDisplayPacket?
     var receivedAt: TimeInterval = 0
     var showPath = true
@@ -177,7 +207,7 @@ final class VisionCameraView: NSView {
         NSColor(calibratedWhite:0.06,alpha:1).setFill(); bounds.fill()
         guard fresh, let p = packet, let image = p.image else {
             let message = feedLost ? "Camera feed unavailable" : packet?.reason == "WAITING_FOR_ANALYSIS" ? "Waiting for analysis" : "No fresh camera image"
-            (message as NSString).draw(in:NSRect(x:12,y:bounds.midY-10,width:bounds.width-24,height:44),withAttributes:[.font:NSFont.systemFont(ofSize:14),.foregroundColor:NSColor.lightGray])
+            labels.draw(message,slot:0,in:NSRect(x:12,y:bounds.midY-10,width:bounds.width-24,height:44),size:14,color:NSColor.lightGray.cgColor,context:NSGraphicsContext.current?.cgContext)
             return
         }
         let r = imageRect, scale = r.width/1280
@@ -272,6 +302,7 @@ final class VisionFrameFeed {
 }
 
 final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
+    private let labels = VisionTextRenderer()
     var disconnected = false
     let camera = VisionCameraView()
     let tabs = NSSegmentedControl(labels:["Vision","Telemetry"],trackingMode:.selectOne,target:nil,action:nil)
@@ -319,26 +350,26 @@ final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
         self.signals = signals;signalsAt = ProcessInfo.processInfo.systemUptime;disconnected = state != "LIVE";needsDisplay = true
     }
     func close() {feed?.close();feed = nil;camera.packet = nil;camera.feedLost = true;camera.needsDisplay = true}
-    private func text(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat=13,_ color:NSColor = .lightGray) {
-        (value as NSString).draw(in:NSRect(x:x,y:y,width:max(0,bounds.width-x-16),height:38),withAttributes:[.font:NSFont.monospacedSystemFont(ofSize:size,weight:.regular),.foregroundColor:color])
+    private func text(_ value:String,_ x:CGFloat,_ y:CGFloat,_ size:Int=13,_ color:NSColor = .lightGray,slot:Int) {
+        labels.draw(value,slot:slot,in:NSRect(x:x,y:y,width:max(0,bounds.width-x-16),height:38),size:size,color:color.cgColor,context:NSGraphicsContext.current?.cgContext)
     }
     override func draw(_ dirtyRect:NSRect) {
         NSColor(calibratedRed:0.06,green:0.09,blue:0.13,alpha:1).setFill();bounds.fill()
-        text(selected == 0 ? "VISION CAMERA" : "VEHICLE SIGNALS",20,18,16,.white)
+        text(selected == 0 ? "VISION CAMERA" : "VEHICLE SIGNALS",20,18,16,.white,slot:0)
         if selected == 0 {
             let p = camera.packet, fresh = camera.fresh
-            text(fresh ? "Frame \(p?.frame.map(String.init) ?? "—") · \(p?.state == "AVAILABLE" ? "matched result" : "image only")" : "No fresh matched result",20,camera.frame.maxY+8,12)
+            text(fresh ? "Frame \(p?.frame.map(String.init) ?? "—") · \(p?.state == "AVAILABLE" ? "matched result" : "image only")" : "No fresh matched result",20,camera.frame.maxY+8,12,slot:1)
             let line = fresh ? "Age \(Int((p?.ageMS ?? 0)+(ProcessInfo.processInfo.systemUptime-camera.receivedAt)*1000)) ms" : "Overlays cleared"
-            text(line,20,camera.frame.maxY+70,12)
-            text("SHADOW ONLY · NO VEHICLE CONTROL",20,bounds.height-35,11)
+            text(line,20,camera.frame.maxY+70,12,slot:2)
+            text("SHADOW ONLY · NO VEHICLE CONTROL",20,bounds.height-35,11,slot:3)
         } else {
             let fresh = !disconnected && ProcessInfo.processInfo.systemUptime-signalsAt <= 5
             for (i,row) in [("Speed · km/h","Vehicle.Speed"),("Accelerator · %","Vehicle.Chassis.Accelerator.PedalPosition"),("Brake · %","Vehicle.Chassis.Brake.PedalPosition"),("Steering · °","Vehicle.Chassis.SteeringWheel.Angle")].enumerated() {
                 let raw = Double(signals[row.1] ?? "")
                 let value = fresh && raw?.isFinite == true ? String(format:"%.1f",raw!) : "—"
-                text(row.0+": "+value,20,110+CGFloat(i)*45,14)
+                text(row.0+": "+value,20,110+CGFloat(i)*45,14,slot:4+i)
             }
-            text("Read-only vehicle signals",20,bounds.height-35,11)
+            text("Read-only vehicle signals",20,bounds.height-35,11,slot:3)
         }
     }
 }
