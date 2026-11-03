@@ -261,8 +261,8 @@ final class VisionFrameFeed {
                     // The dispatch work item lives for the whole session.
                     // Drain Foundation/ImageIO temporaries per complete sample,
                     // not only when that hours-long work item finally exits.
+                    let requested = ProcessInfo.processInfo.systemUptime
                     let keepReading:Bool = autoreleasepool {
-                        let requested = ProcessInfo.processInfo.systemUptime
                         do {try requests.fileHandleForWriting.write(contentsOf:Data("next\n".utf8))}
                         catch {self.deliver(nil,at:requested);return false}
                         guard self.sample(pipe.fileHandleForReading,requested:requested) else {
@@ -271,6 +271,12 @@ final class VisionFrameFeed {
                         return true
                     }
                     if !keepReading {break}
+                    // The producer already caps its pull feed at five Hz.
+                    // Pace new requests too: waiting for its previous sample's
+                    // sleep must not consume the next capture's age budget.
+                    // Still include the entire new request/decode interval.
+                    let pause = max(0,0.2-(ProcessInfo.processInfo.systemUptime-requested))
+                    if pause>0 {Thread.sleep(forTimeInterval:pause)}
                 }
             }
         } catch { deliver(nil,at:ProcessInfo.processInfo.systemUptime) }
