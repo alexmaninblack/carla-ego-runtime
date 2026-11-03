@@ -20,6 +20,42 @@ SOURCE='00000000-0000-4000-8000-000000000001'
 
 
 class NativeFeedTests(unittest.TestCase):
+    def test_real_pipe_deadline_closes_blocked_reply_without_restart_or_old_replay(self):
+        # Synthetic long JSON only: no camera/model data or native UI. Exercise
+        # the unchanged real producer and OS pipe, not a mocked select result.
+        code='''import importlib.util,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('feed',Path(sys.argv[1]))
+feed=importlib.util.module_from_spec(spec);spec.loader.exec_module(feed)
+source='00000000-0000-4000-8000-000000000001'
+value=feed.unavailable(source);value['image']={'syntheticPadding':'x'*262144}
+feed.read=lambda *_:dict(value)
+sys.argv=['feed','--socket','/nonexistent-unit/s','--source-id',source,'--pull']
+raise SystemExit(feed.entry())
+'''
+        for blocked in (False,True):
+            child=subprocess.Popen([sys.executable,'-I','-B','-c',code,str(ROOT/'tools/native_vision_feed.py')],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            try:
+                child.stdin.write(b'next\n');child.stdin.flush()
+                if blocked:
+                    self.assertEqual(child.wait(timeout=3),1)
+                    partial=child.stdout.read()
+                    self.assertTrue(0<len(partial)<262144)
+                    self.assertNotIn(b'\n',partial)
+                    self.assertEqual(child.stderr.read(),b'VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n')
+                else:
+                    self.assertTrue(select.select([child.stdout],[],[],2)[0])
+                    reply=child.stdout.readline()
+                    self.assertTrue(reply.endswith(b'\n'));self.assertGreater(len(reply),262144)
+                    self.assertEqual(len(json.loads(reply)['image']['syntheticPadding']),262144)
+                    child.stdin.close();self.assertEqual(child.wait(timeout=3),0)
+                    self.assertEqual(child.stderr.read(),b'')
+            finally:
+                if child.poll() is None:child.terminate();child.wait(timeout=3)
+                if not child.stdin.closed:child.stdin.close()
+                child.stdout.close();child.stderr.close()
+
     def test_terminal_diagnostics_are_closed_bounded_and_contain_no_exception_values(self):
         for stage in ('WRITE_DEADLINE','PIPE_CLOSED','PRIVATE_PACKET_PATH'):
             output=io.StringIO()
