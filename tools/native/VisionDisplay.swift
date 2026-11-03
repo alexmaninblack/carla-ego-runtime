@@ -258,12 +258,19 @@ final class VisionFrameFeed {
                     // Pace one read-only sample. Age includes the complete
                     // local request→Gateway→pipe→decode interval, including
                     // scheduler stalls; queued bytes cannot become fresh.
-                    let requested = ProcessInfo.processInfo.systemUptime
-                    do {try requests.fileHandleForWriting.write(contentsOf:Data("next\n".utf8))}
-                    catch {self.deliver(nil,at:requested);break}
-                    guard self.sample(pipe.fileHandleForReading,requested:requested) else {
-                        self.deliver(nil,at:requested);if let task=self.process,task.isRunning {task.terminate()};break
+                    // The dispatch work item lives for the whole session.
+                    // Drain Foundation/ImageIO temporaries per complete sample,
+                    // not only when that hours-long work item finally exits.
+                    let keepReading:Bool = autoreleasepool {
+                        let requested = ProcessInfo.processInfo.systemUptime
+                        do {try requests.fileHandleForWriting.write(contentsOf:Data("next\n".utf8))}
+                        catch {self.deliver(nil,at:requested);return false}
+                        guard self.sample(pipe.fileHandleForReading,requested:requested) else {
+                            self.deliver(nil,at:requested);if let task=self.process,task.isRunning {task.terminate()};return false
+                        }
+                        return true
                     }
+                    if !keepReading {break}
                 }
             }
         } catch { deliver(nil,at:ProcessInfo.processInfo.systemUptime) }
