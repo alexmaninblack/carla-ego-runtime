@@ -21,6 +21,17 @@ from uuid import UUID,uuid4
 MAX_RESPONSE=2097152
 WRITE_BUDGET=.1
 STOP=False
+FAILURES=frozenset(('REQUEST','WRITE_DEADLINE','PIPE_CLOSED','STOP_DURING_WRITE','IO','INTERNAL'))
+
+
+def failure(stage,number=0):
+    # One bounded fixed diagnostic on an existing terminal path. No values,
+    # paths, source identities, packet contents or exception strings.
+    if stage not in FAILURES:stage='INTERNAL'
+    number=number if type(number) is int and 0<=number<=4095 else 0
+    try:print('VISION_FEED_FAILURE '+stage+' errno='+str(number),file=sys.stderr,flush=True)
+    except OSError:pass
+    return 1
 
 
 def require(ok):
@@ -77,7 +88,7 @@ def main():
     while not STOP:
         if a.pull:
             request=sys.stdin.buffer.readline(6)
-            if request!=b'next\n':return 0 if request==b'' else 1
+            if request!=b'next\n':return 0 if request==b'' else failure('REQUEST')
         began=time.monotonic()
         try:value=read(a.socket,a.source_id)
         except (OSError,ValueError,TypeError,KeyError):value=unavailable(a.source_id)
@@ -90,13 +101,20 @@ def main():
         end=time.monotonic()+WRITE_BUDGET
         while pending:
             remaining=end-time.monotonic()
-            if STOP or remaining<=0:return 1
+            if STOP or remaining<=0:return failure('STOP_DURING_WRITE' if STOP else 'WRITE_DEADLINE')
             _,writable,_=select.select([],[sys.stdout],[],remaining)
-            if not writable:return 1
+            if not writable:return failure('WRITE_DEADLINE')
             try:pending=pending[os.write(sys.stdout.fileno(),pending):]
             except BlockingIOError:continue
+            except BrokenPipeError:return failure('PIPE_CLOSED')
         time.sleep(max(0,.2-(time.monotonic()-began)))
     return 0
 
 
-if __name__=='__main__':raise SystemExit(main())
+def entry():
+    try:return main()
+    except OSError as error:return failure('IO',error.errno)
+    except Exception:return failure('INTERNAL')
+
+
+if __name__=='__main__':raise SystemExit(entry())

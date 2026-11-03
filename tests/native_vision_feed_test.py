@@ -10,6 +10,8 @@ import subprocess
 import select
 import sys
 import unittest
+from unittest.mock import patch
+import io
 
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('native_vision_feed',ROOT/'tools/native_vision_feed.py')
@@ -18,6 +20,23 @@ SOURCE='00000000-0000-4000-8000-000000000001'
 
 
 class NativeFeedTests(unittest.TestCase):
+    def test_terminal_diagnostics_are_closed_bounded_and_contain_no_exception_values(self):
+        for stage in ('WRITE_DEADLINE','PIPE_CLOSED','PRIVATE_PACKET_PATH'):
+            output=io.StringIO()
+            with patch.object(feed.sys,'stderr',output):self.assertEqual(feed.failure(stage,123456789),1)
+            self.assertLess(len(output.getvalue()),90);self.assertNotIn('PRIVATE_PACKET_PATH',output.getvalue())
+            self.assertNotIn('123456789',output.getvalue())
+        output=io.StringIO()
+        with patch.object(feed.sys,'stderr',output),patch.object(feed,'main',side_effect=OSError(32,'PRIVATE_MESSAGE')):
+            self.assertEqual(feed.entry(),1)
+        self.assertEqual(output.getvalue(),'VISION_FEED_FAILURE IO errno=32\n')
+
+    def test_blocked_output_keeps_original_deadline_and_reports_its_terminal_stage(self):
+        output=io.StringIO();feed.STOP=False
+        with patch.object(feed.sys,'argv',['feed','--socket','/nonexistent-unit/s','--source-id',SOURCE]),patch.object(feed.sys,'stderr',output),patch.object(feed.os,'set_blocking'),patch.object(feed,'read',return_value=feed.unavailable(SOURCE)),patch.object(feed.select,'select',return_value=([],[],[])):
+            self.assertEqual(feed.main(),1)
+        self.assertEqual(feed.WRITE_BUDGET,.1);self.assertEqual(output.getvalue(),'VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n')
+
     def request(self,transform=lambda v:v,mode=0o600,clock=None):
         with tempfile.TemporaryDirectory(prefix='vf-') as root:
             root=Path(root);root.chmod(0o700);path=root/'s'

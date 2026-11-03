@@ -244,7 +244,14 @@ final class VisionFrameFeed {
         self.source = source; self.accept = accept
         guard let executable = command.first else { return }
         let task = Process(),pipe = Pipe(),requests = Pipe();task.executableURL = URL(fileURLWithPath:executable);task.arguments = Array(command.dropFirst())
-        task.standardInput = requests;task.standardOutput = pipe;task.standardError = FileHandle.nullDevice
+        task.standardInput = requests;task.standardOutput = pipe
+        // The fixed feed entry emits only bounded terminal stage/errno codes.
+        // Reuse the runner's existing captured stderr, never a new state file.
+        task.standardError = FileHandle.standardError
+        task.terminationHandler = { task in
+            let text="VISION_FEED_CHILD_EXIT status=\(task.terminationStatus) reason=\(task.terminationReason.rawValue)\n"
+            try? FileHandle.standardError.write(contentsOf:Data(text.utf8))
+        }
         input = requests.fileHandleForWriting
         output = pipe.fileHandleForReading
         do {
@@ -302,10 +309,17 @@ final class VisionFrameFeed {
             // on a pipe. availableData returns the current bounded pipe chunk,
             // so a complete short reply never waits for the next request.
             let data = stream.availableData
-            guard !data.isEmpty,buffer.count+data.count <= 2097153 else {return false}
+            guard !data.isEmpty else {
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_EOF\n".utf8));return false
+            }
+            guard buffer.count+data.count <= 2097153 else {
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_LIMIT\n".utf8));return false
+            }
             buffer.append(data)
             guard let newline=buffer.firstIndex(of:10) else {continue}
-            guard newline==buffer.index(before:buffer.endIndex) else {return false}
+            guard newline==buffer.index(before:buffer.endIndex) else {
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_FRAMING\n".utf8));return false
+            }
             let value=try? VisionDisplayPacket.decode(Data(buffer[..<newline]),expectedSource:source)
             deliver(value,at:requested);return true
         }
