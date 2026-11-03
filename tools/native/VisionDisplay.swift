@@ -376,8 +376,12 @@ final class VisionFrameFeed {
             guard buffer.count+data.count <= 2097153 else {
                 try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_LIMIT\n".utf8));return .invalid
             }
-            let scanBegan=ProcessInfo.processInfo.systemUptime;chunks+=1;buffer.append(data)
-            let found=buffer.firstIndex(of:10)
+            let scanBegan=ProcessInfo.processInfo.systemUptime;chunks+=1
+            let previous=buffer.count;buffer.append(data)
+            // Every preceding chunk was already proved newline-free. Rescanning
+            // that prefix makes a legal large packet quadratic and can exhaust
+            // the producer's unchanged 100-ms write allowance while we read it.
+            let found=data.firstIndex(of:10).map {buffer.index(buffer.startIndex,offsetBy:previous+data.distance(from:data.startIndex,to:$0))}
             scanUs=max(scanUs,(ProcessInfo.processInfo.systemUptime-scanBegan)*1000000)
             guard let newline=found else {continue}
             guard newline==buffer.index(before:buffer.endIndex) else {
