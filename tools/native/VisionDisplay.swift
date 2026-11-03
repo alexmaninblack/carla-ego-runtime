@@ -183,6 +183,18 @@ final class VisionTextRenderer {
     }
 }
 
+enum VisionFeedPhase:Equatable {
+    case starting,live,reconnecting(Int),exhausted,unavailable,stopped
+    var message:String? {
+        switch self {
+        case .starting:return "Connecting camera…"
+        case .reconnecting(let attempt):return "Reconnecting camera… \(attempt)/3"
+        case .exhausted,.unavailable:return "Camera unavailable"
+        case .live,.stopped:return nil
+        }
+    }
+}
+
 final class VisionCameraView: NSView {
     private let labels = VisionTextRenderer()
     var packet: VisionDisplayPacket?
@@ -190,11 +202,16 @@ final class VisionCameraView: NSView {
     var showPath = true
     var showObjects = true
     var feedLost = false
+    var feedPhase:VisionFeedPhase = .live
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
     override func accessibilityIdentifier() -> String { "vision.camera" }
-    override func accessibilityLabel() -> String? { fresh ? packet?.state == "AVAILABLE" ? "Vision camera, original analyzed frame" : "Vision camera image, no matched analysis" : "Vision camera unavailable or stale" }
+    override func accessibilityLabel() -> String? {
+        if case .reconnecting(let attempt)=feedPhase {return "Vision camera reconnecting, attempt \(attempt) of 3"}
+        if feedPhase == .exhausted {return "Vision camera unavailable, reconnect available"}
+        return fresh ? packet?.state == "AVAILABLE" ? "Vision camera, original analyzed frame" : "Vision camera image, no matched analysis" : "Vision camera unavailable or stale"
+    }
     var fresh: Bool {
         guard !feedLost, let p = packet, let age = p.ageMS else { return false }
         return p.image != nil && age + (ProcessInfo.processInfo.systemUptime-receivedAt)*1000 <= 1000
@@ -206,8 +223,9 @@ final class VisionCameraView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor(calibratedWhite:0.06,alpha:1).setFill(); bounds.fill()
         guard fresh, let p = packet, let image = p.image else {
-            let message = feedLost ? "Camera feed unavailable" : packet?.reason == "WAITING_FOR_ANALYSIS" ? "Waiting for analysis" : "No fresh camera image"
-            labels.draw(message,slot:0,in:NSRect(x:12,y:bounds.midY-10,width:bounds.width-24,height:44),size:14,color:NSColor.lightGray.cgColor,context:NSGraphicsContext.current?.cgContext)
+            let message = feedPhase.message ?? (feedLost ? "Camera feed unavailable" : packet?.reason == "WAITING_FOR_ANALYSIS" ? "Waiting for analysis" : "No fresh camera image")
+            let pending:Bool;if case .reconnecting=feedPhase {pending=true}else{pending=false}
+            labels.draw(message,slot:0,in:NSRect(x:12,y:bounds.midY-10,width:bounds.width-24,height:44),size:14,color:(pending ? NSColor.orange : NSColor.lightGray).cgColor,context:NSGraphicsContext.current?.cgContext)
             return
         }
         let r = imageRect, scale = r.width/1280
@@ -227,7 +245,9 @@ final class VisionCameraView: NSView {
     }
 }
 
-// This reader has no write path to the common Driving Control bridge.
+enum VisionFeedEnd:Equatable { case writeDeadline, unavailable, ownerNotExited }
+
+// One immutable helper/pipe lifetime, with no write path to the control bridge.
 final class VisionFrameFeed {
     private var process: Process?
     private var output: FileHandle?
@@ -239,15 +259,16 @@ final class VisionFrameFeed {
     private var latest: (VisionDisplayPacket?,TimeInterval)?
     private let source: String
     private let accept: (VisionDisplayPacket?,TimeInterval) -> Void
+    private let ended: (VisionFeedEnd) -> Void
     private var stopped = false
-    init(command:[String],source:String,accept:@escaping (VisionDisplayPacket?,TimeInterval)->Void) {
-        self.source = source; self.accept = accept
+    init(command:[String],source:String,ended:@escaping (VisionFeedEnd)->Void = {_ in},accept:@escaping (VisionDisplayPacket?,TimeInterval)->Void) {
+        self.source = source; self.accept = accept;self.ended = ended
         guard let executable = command.first else { return }
-        let task = Process(),pipe = Pipe(),requests = Pipe();task.executableURL = URL(fileURLWithPath:executable);task.arguments = Array(command.dropFirst())
+        let task = Process(),pipe = Pipe(),requests = Pipe(),diagnostics = Pipe();task.executableURL = URL(fileURLWithPath:executable);task.arguments = Array(command.dropFirst())
         task.standardInput = requests;task.standardOutput = pipe
         // The fixed feed entry emits only bounded terminal stage/errno codes.
         // Reuse the runner's existing captured stderr, never a new state file.
-        task.standardError = FileHandle.standardError
+        task.standardError = diagnostics
         task.terminationHandler = { task in
             let text="VISION_FEED_CHILD_EXIT status=\(task.terminationStatus) reason=\(task.terminationReason.rawValue)\n"
             try? FileHandle.standardError.write(contentsOf:Data(text.utf8))
@@ -260,7 +281,7 @@ final class VisionFrameFeed {
             // main-thread delivery. A producer cannot enqueue decode/UI jobs.
             queue.async { [weak self] in
                 guard let self = self else {return}
-                defer {try? pipe.fileHandleForReading.close()}
+                var terminal = ReadResult.closed
                 while !self.isStopped {
                     // Pace one read-only sample. Age includes the complete
                     // local request→Gateway→pipe→decode interval, including
@@ -269,15 +290,12 @@ final class VisionFrameFeed {
                     // Drain Foundation/ImageIO temporaries per complete sample,
                     // not only when that hours-long work item finally exits.
                     let requested = ProcessInfo.processInfo.systemUptime
-                    let keepReading:Bool = autoreleasepool {
+                    let result:ReadResult = autoreleasepool {
                         do {try requests.fileHandleForWriting.write(contentsOf:Data("next\n".utf8))}
-                        catch {self.deliver(nil,at:requested);return false}
-                        guard self.sample(pipe.fileHandleForReading,requested:requested) else {
-                            self.deliver(nil,at:requested);if let task=self.process,task.isRunning {task.terminate()};return false
-                        }
-                        return true
+                        catch {return .closed}
+                        return self.sample(pipe.fileHandleForReading,requested:requested)
                     }
-                    if !keepReading {break}
+                    if result != .packet {terminal = result;break}
                     // The producer already caps its pull feed at five Hz.
                     // Pace new requests too: waiting for its previous sample's
                     // sleep must not consume the next capture's age budget.
@@ -285,8 +303,45 @@ final class VisionFrameFeed {
                     let pause = max(0,0.2-(ProcessInfo.processInfo.systemUptime-requested))
                     if pause>0 {Thread.sleep(forTimeInterval:pause)}
                 }
+                self.deliver(nil,at:ProcessInfo.processInfo.systemUptime)
+                try? requests.fileHandleForWriting.close()
+                if terminal != .eof || self.isStopped {if task.isRunning {task.terminate()}}
+                var exited = self.waitForExit(task,seconds:1)
+                if !exited {task.terminate();exited = self.waitForExit(task,seconds:0.5)}
+                // Never overlap owners, and never infer a retriable cause from
+                // EOF/status alone. Drain only bounded, closed diagnostics.
+                var reason:VisionFeedEnd = exited ? .unavailable : .ownerNotExited
+                if exited {
+                    let bytes = (try? diagnostics.fileHandleForReading.read(upToCount:1025)) ?? Data()
+                    let deadline = self.forwardDiagnostics(bytes)
+                    if terminal == .eof && deadline && task.terminationReason == .exit && task.terminationStatus == 1 {reason = .writeDeadline}
+                }
+                try? pipe.fileHandleForReading.close();try? diagnostics.fileHandleForReading.close()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self=self,!self.isStopped else {return};self.ended(reason)
+                }
             }
-        } catch { deliver(nil,at:ProcessInfo.processInfo.systemUptime) }
+        } catch {
+            try? requests.fileHandleForWriting.close();try? pipe.fileHandleForReading.close();try? diagnostics.fileHandleForReading.close()
+            deliver(nil,at:ProcessInfo.processInfo.systemUptime)
+            DispatchQueue.main.async { [weak self] in guard let self=self,!self.isStopped else {return};self.ended(.unavailable) }
+        }
+    }
+    private enum ReadResult {case packet,eof,invalid,closed}
+    private func waitForExit(_ task:Process,seconds:TimeInterval)->Bool {
+        let end=ProcessInfo.processInfo.systemUptime+seconds
+        while task.isRunning && ProcessInfo.processInfo.systemUptime<end {Thread.sleep(forTimeInterval:0.01)}
+        return !task.isRunning
+    }
+    private func forwardDiagnostics(_ data:Data)->Bool {
+        guard data.count<=1024,let text=String(data:data,encoding:.utf8) else {return false}
+        let lines=text.split(separator:"\n",omittingEmptySubsequences:true).map(String.init)
+        guard lines.count<=4 else {return false}
+        let pattern="^VISION_FEED_FAILURE (REQUEST|WRITE_DEADLINE|PIPE_CLOSED|STOP_DURING_WRITE|IO|INTERNAL) errno=[0-9]{1,4}$"
+        let timings="^VISION_FEED_TRANSFER phase=(CHECK|WAIT|WRITE) sent=[0-9]{1,10} total=[0-9]{1,10} writes=[0-9]{1,10} waitUs=[0-9]{1,10} writeUs=[0-9]{1,10} elapsedUs=[0-9]{1,10}$"
+        guard lines.allSatisfy({$0.range(of:pattern,options:.regularExpression) != nil || $0.range(of:timings,options:.regularExpression) != nil}) else {return false}
+        for line in lines {try? FileHandle.standardError.write(contentsOf:Data((line+"\n").utf8))}
+        return lines.filter({$0.hasPrefix("VISION_FEED_FAILURE ")}) == ["VISION_FEED_FAILURE WRITE_DEADLINE errno=0"]
     }
     private var isStopped: Bool {lock.lock();defer {lock.unlock()};return stopped}
     private func deliver(_ value:VisionDisplayPacket?,at:TimeInterval) {
@@ -302,30 +357,110 @@ final class VisionFrameFeed {
             if let value = value {self.accept(value.0,value.1)}
         }
     }
-    private func sample(_ stream:FileHandle,requested:TimeInterval) -> Bool {
+    private func sample(_ stream:FileHandle,requested:TimeInterval) -> ReadResult {
         buffer.removeAll(keepingCapacity:true)
+        var chunks=0;var waitUs:Double=0;var scanUs:Double=0
         while !isStopped {
             // FileHandle.read(upToCount:) can wait for the requested length
             // on a pipe. availableData returns the current bounded pipe chunk,
             // so a complete short reply never waits for the next request.
+            let before=ProcessInfo.processInfo.systemUptime
             let data = stream.availableData
+            waitUs=max(waitUs,(ProcessInfo.processInfo.systemUptime-before)*1000000)
             guard !data.isEmpty else {
-                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_EOF\n".utf8));return false
+                let elapsed=min(1000000000,max(0,Int((ProcessInfo.processInfo.systemUptime-requested)*1000000)))
+                let timing="VISION_FEED_READ bytes=\(buffer.count) chunks=\(chunks) waitUs=\(min(1000000000,max(0,Int(waitUs)))) scanUs=\(min(1000000000,max(0,Int(scanUs)))) elapsedUs=\(elapsed)\n"
+                try? FileHandle.standardError.write(contentsOf:Data(timing.utf8))
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_EOF\n".utf8));return .eof
             }
             guard buffer.count+data.count <= 2097153 else {
-                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_LIMIT\n".utf8));return false
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_LIMIT\n".utf8));return .invalid
             }
-            buffer.append(data)
-            guard let newline=buffer.firstIndex(of:10) else {continue}
+            let scanBegan=ProcessInfo.processInfo.systemUptime;chunks+=1;buffer.append(data)
+            let found=buffer.firstIndex(of:10)
+            scanUs=max(scanUs,(ProcessInfo.processInfo.systemUptime-scanBegan)*1000000)
+            guard let newline=found else {continue}
             guard newline==buffer.index(before:buffer.endIndex) else {
-                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_FRAMING\n".utf8));return false
+                try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_READER_FRAMING\n".utf8));return .invalid
             }
-            let value=try? VisionDisplayPacket.decode(Data(buffer[..<newline]),expectedSource:source)
-            deliver(value,at:requested);return true
+            guard let value=try? VisionDisplayPacket.decode(Data(buffer[..<newline]),expectedSource:source) else {return .invalid}
+            deliver(value,at:requested);return .packet
         }
-        return false
+        return .closed
     }
     func close() {lock.lock();stopped = true;latest = nil;lock.unlock();try? input?.close();input = nil;if let task = process,task.isRunning {task.terminate()};output = nil}
+}
+
+struct VisionRecoveryBudget {
+    static let delays:[TimeInterval] = [0.5,2,5]
+    private(set) var attempts=0
+    mutating func next()->TimeInterval? {
+        guard attempts<Self.delays.count else {return nil}
+        let delay=Self.delays[attempts];attempts+=1;return delay
+    }
+    mutating func reset() {attempts=0}
+}
+
+// Main-thread owner of one selected Source and immutable signed helper command.
+// It cannot start/stop a Source, VM, model, telemetry or control bridge.
+final class VisionFeedSession {
+    private let command:[String]
+    private let source:String
+    private let accept:(VisionDisplayPacket?,TimeInterval)->Void
+    private let changed:(VisionFeedPhase)->Void
+    private var feed:VisionFrameFeed?
+    private var pending:DispatchWorkItem?
+    private var generation:UInt64=0
+    private var closed=false
+    private var started=false
+    private var lastFrame:UInt64?
+    private var requireNewer=false
+    private(set) var budget=VisionRecoveryBudget()
+    private(set) var phase:VisionFeedPhase = .starting
+    init(command:[String],source:String,changed:@escaping (VisionFeedPhase)->Void,accept:@escaping (VisionDisplayPacket?,TimeInterval)->Void) {
+        self.command=command;self.source=source;self.changed=changed;self.accept=accept
+    }
+    func start() {precondition(Thread.isMainThread);guard !started,!closed else {return};started=true;open()}
+    private func setPhase(_ value:VisionFeedPhase) {guard phase != value else {return};phase=value;changed(value)}
+    private func open() {
+        guard !closed else {return};generation &+= 1;let ticket=generation
+        feed=VisionFrameFeed(command:command,source:source,ended:{[weak self] reason in
+            guard let self=self,!self.closed,self.generation==ticket else {return}
+            // Retain uncertain owners for explicit close; never lose the only
+            // handle or spawn a replacement while exit is unconfirmed.
+            if reason != .ownerNotExited {self.feed=nil}
+            self.generation &+= 1;self.requireNewer=true
+            self.accept(nil,ProcessInfo.processInfo.systemUptime)
+            guard reason == .writeDeadline else {self.setPhase(.unavailable);return}
+            self.recover()
+        }) {[weak self] packet,at in
+            guard let self=self,!self.closed,self.generation==ticket else {return}
+            if let packet=packet,packet.image != nil,let age=packet.ageMS,let frame=packet.frame,
+               age+(ProcessInfo.processInfo.systemUptime-at)*1000<=1000 {
+                if self.requireNewer,let last=self.lastFrame,frame<=last {self.accept(nil,at);return}
+                self.requireNewer=false;self.lastFrame=max(self.lastFrame ?? 0,frame);self.setPhase(.live)
+            }
+            self.accept(packet,at)
+        }
+    }
+    private func recover() {
+        guard !closed else {return}
+        guard let delay=budget.next() else {setPhase(.exhausted);return}
+        let attempt=budget.attempts;setPhase(.reconnecting(attempt));let ticket=generation
+        try? FileHandle.standardError.write(contentsOf:Data("VISION_FEED_RECOVERY attempt=\(attempt)\n".utf8))
+        let work=DispatchWorkItem {[weak self] in
+            guard let self=self,!self.closed,self.generation==ticket else {return};self.pending=nil;self.open()
+        }
+        pending=work;DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)
+    }
+    func reconnect() {
+        precondition(Thread.isMainThread);guard !closed,phase == .exhausted else {return}
+        budget.reset();generation &+= 1;accept(nil,ProcessInfo.processInfo.systemUptime);recover()
+    }
+    func close() {
+        precondition(Thread.isMainThread);guard !closed else {return};closed=true;generation &+= 1
+        pending?.cancel();pending=nil;feed?.close();feed=nil;setPhase(.stopped)
+    }
 }
 
 final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
@@ -339,17 +474,21 @@ final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
     private var selected = 0
     private var signals: [String:String] = [:]
     private var signalsAt: TimeInterval = 0
-    private var feed: VisionFrameFeed?
+    private var feed: VisionFeedSession?
+    let reconnectButton=NSButton(title:"Reconnect camera",target:nil,action:nil)
     private let feedCommand: [String]
     private let expectedSource: String
     private var started = false
     override var isFlipped: Bool { true }
     init(frame:NSRect,feedCommand:[String],source:String) {
         self.feedCommand = feedCommand;self.expectedSource = source;super.init(frame:frame)
+        camera.feedPhase = .starting
         tabs.selectedSegment = 0;tabs.target = self;tabs.action = #selector(selectTab);tabs.setAccessibilityIdentifier("vision.tabs")
         pathButton.state = .on;objectButton.state = .on
         for (button,id) in [(pathButton,"vision.layer.path"),(objectButton,"vision.layer.objects")] {button.target = self;button.action = #selector(layerChanged);button.setAccessibilityIdentifier(id);addSubview(button)}
         addSubview(tabs);addSubview(camera);layoutPanels()
+        reconnectButton.target=self;reconnectButton.action=#selector(reconnectCamera);reconnectButton.setAccessibilityIdentifier("vision.reconnect")
+        reconnectButton.isHidden=true;camera.addSubview(reconnectButton);layoutPanels()
     }
     required init?(coder:NSCoder) { fatalError("Not supported") }
     override func setFrameSize(_ size:NSSize) { super.setFrameSize(size);layoutPanels() }
@@ -358,18 +497,23 @@ final class VisionDisplayPanel: NSView, DrivingDisplayPanel {
         camera.frame = NSRect(x:20,y:94,width:width,height:min(width*9/16,max(0,bounds.height-206)))
         pathButton.frame = NSRect(x:20,y:camera.frame.maxY+33,width:90,height:26)
         objectButton.frame = NSRect(x:118,y:camera.frame.maxY+33,width:100,height:26)
+        reconnectButton.frame=NSRect(x:max(0,(camera.bounds.width-150)/2),y:camera.bounds.midY+30,width:150,height:28)
     }
     override func viewDidMoveToWindow() {
         guard window != nil,!started else {return};started = true
-        feed = VisionFrameFeed(command:feedCommand,source:expectedSource) { [weak self] packet,at in
+        feed = VisionFeedSession(command:feedCommand,source:expectedSource,changed:{[weak self] phase in
+            self?.camera.feedPhase=phase;self?.reconnectButton.isHidden=phase != .exhausted;self?.camera.needsDisplay=true
+        }) { [weak self] packet,at in
             self?.camera.packet = packet;self?.camera.receivedAt = at;self?.camera.feedLost = packet == nil;self?.needsDisplay = true;self?.camera.needsDisplay = true
         }
+        feed?.start()
         Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { [weak self] timer in
             guard let self = self else {timer.invalidate();return};self.camera.needsDisplay = true;self.needsDisplay = true
         }
     }
     @objc func selectTab() {selected = tabs.selectedSegment;camera.isHidden = selected != 0;pathButton.isHidden = selected != 0;objectButton.isHidden = selected != 0;needsDisplay = true;onPageSelected?()}
     @objc func layerChanged() {camera.showPath = pathButton.state == .on;camera.showObjects = objectButton.state == .on;camera.needsDisplay = true;onPageSelected?()}
+    @objc func reconnectCamera() {feed?.reconnect()}
     func accept(_ value:[String:Any]) {
         guard value["schemaVersion"] as? Int == 1,value["source"] as? String == "gateway-viss",
               let state = value["state"] as? String,["WAITING","LIVE","STALE","DISCONNECTED"].contains(state),

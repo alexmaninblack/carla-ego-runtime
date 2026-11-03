@@ -34,6 +34,17 @@ def failure(stage,number=0):
     return 1
 
 
+def transfer_failure(stage,phase,total,pending,writes,wait_us,write_us,began):
+    # Only terminal numeric transfer metadata; never packet content/identity.
+    def bounded(value):return max(0,min(1000000000,int(value)))
+    phase=phase if phase in ('CHECK','WAIT','WRITE') else 'CHECK'
+    values=[total-len(pending),total,writes,wait_us,write_us,(time.monotonic()-began)*1000000]
+    try:print('VISION_FEED_TRANSFER phase='+phase+' '+ ' '.join(k+'='+str(bounded(v)) for k,v in zip(
+        ('sent','total','writes','waitUs','writeUs','elapsedUs'),values)),file=sys.stderr,flush=True)
+    except OSError:pass
+    return failure(stage)
+
+
 def require(ok):
     if not ok:raise ValueError('VISION_NATIVE_FEED_INVALID')
 
@@ -98,13 +109,19 @@ def main():
             value['captureAgeMs']+=WRITE_BUDGET*1000
             if value['captureAgeMs']>1000:value=unavailable(a.source_id,'RESULT_STALE')
         pending=memoryview((json.dumps(value,separators=(',',':'),allow_nan=False)+'\n').encode())
-        end=time.monotonic()+WRITE_BUDGET
+        write_began=time.monotonic();end=write_began+WRITE_BUDGET
+        total=len(pending);writes=wait_us=write_us=0;phase='CHECK'
         while pending:
             remaining=end-time.monotonic()
-            if STOP or remaining<=0:return failure('STOP_DURING_WRITE' if STOP else 'WRITE_DEADLINE')
+            if STOP or remaining<=0:return transfer_failure('STOP_DURING_WRITE' if STOP else 'WRITE_DEADLINE',phase,total,pending,writes,wait_us,write_us,write_began)
+            before=time.monotonic();phase='WAIT'
             _,writable,_=select.select([],[sys.stdout],[],remaining)
-            if not writable:return failure('WRITE_DEADLINE')
-            try:pending=pending[os.write(sys.stdout.fileno(),pending):]
+            wait_us=max(wait_us,(time.monotonic()-before)*1000000)
+            if not writable:return transfer_failure('WRITE_DEADLINE',phase,total,pending,writes,wait_us,write_us,write_began)
+            before=time.monotonic();phase='WRITE'
+            try:
+                pending=pending[os.write(sys.stdout.fileno(),pending):];writes+=1
+                write_us=max(write_us,(time.monotonic()-before)*1000000)
             except BlockingIOError:continue
             except BrokenPipeError:return failure('PIPE_CLOSED')
         time.sleep(max(0,.2-(time.monotonic()-began)))

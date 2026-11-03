@@ -43,7 +43,10 @@ raise SystemExit(feed.entry())
                     partial=child.stdout.read()
                     self.assertTrue(0<len(partial)<262144)
                     self.assertNotIn(b'\n',partial)
-                    self.assertEqual(child.stderr.read(),b'VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n')
+                    diagnostics=child.stderr.read().decode()
+                    self.assertTrue(diagnostics.endswith('VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n'))
+                    self.assertRegex(diagnostics.splitlines()[0],r'^VISION_FEED_TRANSFER phase=(CHECK|WAIT|WRITE) sent=\d+ total=\d+ writes=\d+ waitUs=\d+ writeUs=\d+ elapsedUs=\d+$')
+                    self.assertLess(len(diagnostics),300)
                 else:
                     self.assertTrue(select.select([child.stdout],[],[],2)[0])
                     reply=child.stdout.readline()
@@ -71,7 +74,7 @@ raise SystemExit(feed.entry())
         output=io.StringIO();feed.STOP=False
         with patch.object(feed.sys,'argv',['feed','--socket','/nonexistent-unit/s','--source-id',SOURCE]),patch.object(feed.sys,'stderr',output),patch.object(feed.os,'set_blocking'),patch.object(feed,'read',return_value=feed.unavailable(SOURCE)),patch.object(feed.select,'select',return_value=([],[],[])):
             self.assertEqual(feed.main(),1)
-        self.assertEqual(feed.WRITE_BUDGET,.1);self.assertEqual(output.getvalue(),'VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n')
+        self.assertEqual(feed.WRITE_BUDGET,.1);self.assertTrue(output.getvalue().endswith('VISION_FEED_FAILURE WRITE_DEADLINE errno=0\n'))
 
     def request(self,transform=lambda v:v,mode=0o600,clock=None):
         with tempfile.TemporaryDirectory(prefix='vf-') as root:

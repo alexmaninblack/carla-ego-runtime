@@ -8,10 +8,10 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-OLD='''                    let keepReading:Bool = autoreleasepool {
+OLD='''                    let result:ReadResult = autoreleasepool {
                         let requested = ProcessInfo.processInfo.systemUptime'''
 NEW='''                    let requested = ProcessInfo.processInfo.systemUptime
-                    let keepReading:Bool = autoreleasepool {'''
+                    let result:ReadResult = autoreleasepool {'''
 PACE='''                    let pause = max(0,0.2-(ProcessInfo.processInfo.systemUptime-requested))
                     if pause>0 {Thread.sleep(forTimeInterval:pause)}'''
 
