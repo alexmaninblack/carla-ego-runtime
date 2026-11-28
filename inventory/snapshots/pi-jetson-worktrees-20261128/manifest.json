@@ -1,0 +1,299 @@
+{
+  "schema": 1,
+  "comment": "SPDX-License-Identifier: MIT; Copyright (C) 2026 EPAM Systems, Inc.",
+  "checkpoints": [
+    {
+      "id": "vision-camera-gateway-4138297d",
+      "worktreePath": "/Volumes/SDV-Dev/sdv/worktrees/vision-camera-gateway",
+      "baseCommit": "998939f4d7d9ac1c4f6adc58d3be9857785ee7b5",
+      "branch": "codex/vision-pilot-single-node",
+      "excluded": [],
+      "files": [
+        {
+          "path": "docs/viss-profile.md",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 12253,
+          "sha256": "4133ff76f68af38d02d9ce7f80808ecd8630dd5d446962adbb608f7f88645401",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/docs/viss-profile.md.source"
+        },
+        {
+          "path": "include/carla_ego_runtime/viss_assignment_control.hpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 3052,
+          "sha256": "2dd0c3fa942c7e659a419ce8b0038c2375ec2b85cdfee9adfefd53a2d17d41bd",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/include/carla_ego_runtime/viss_assignment_control.hpp.source"
+        },
+        {
+          "path": "src/viss_assignment_control.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 26378,
+          "sha256": "baf22a89526040d4387adc4ab4e34493bda2450d90f50f420c95a474eeccef68",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/src/viss_assignment_control.cpp.source"
+        },
+        {
+          "path": "src/viss_server.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 30494,
+          "sha256": "fedac73e4382f11673cd36c5cbb558963744c733e4776617c8882546edba90a4",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/src/viss_server.cpp.source"
+        },
+        {
+          "path": "tests/vision_exchange_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 10797,
+          "sha256": "dc5a7f5d4598a2e4843e4483f03252a08eba9af5c5dc27efbfab3e5bf512e8f5",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/tests/vision_exchange_test.cpp.source"
+        },
+        {
+          "path": "tests/viss_access_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 8814,
+          "sha256": "06474c2d1184b6d7716785ce821eed602d88b83b4a3d573899e495261fe8cb2b",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/tests/viss_access_test.cpp.source"
+        },
+        {
+          "path": "tests/viss_assignment_control_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 19694,
+          "sha256": "b9af97a1e539c15035882bced312ad6acbbe457b00dcfeaabf55b83893f485de",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/tests/viss_assignment_control_test.cpp.source"
+        },
+        {
+          "path": "tests/viss_network_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 37587,
+          "sha256": "6d864e688edb49e285e1f5b2bf717eeb3b09e41cc1e578d4f4a0967f306688c2",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/tests/viss_network_test.cpp.source"
+        },
+        {
+          "path": "src/vision_request_slots.hpp",
+          "status": "??",
+          "mode": "100644",
+          "bytes": 1034,
+          "sha256": "6e1a801f2ad1dffd0544e64039809062ce6307d4516bb156093d975389b73ce5",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/vision-camera-gateway-4138297d/files/src/vision_request_slots.hpp.source"
+        }
+      ],
+      "restoredTree": "1f41dca9fe856e77c89c150adf0f31ed187f509f"
+    },
+    {
+      "id": "carla-reverse-control-1b68f128",
+      "worktreePath": "/Volumes/SDV-Lab/sdv-carplay/.local/worktrees/carla-reverse-control",
+      "baseCommit": "19354402594ab2facf5f99f58bc3105740b4ad55",
+      "branch": "codex/carla-reverse-control",
+      "excluded": [
+        {
+          "path": "tools/__pycache__/behavior_agent_controller.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/brake_event_scenario.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/external_control_client.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/external_control_controller.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/external_control_protocol.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/keyboard_control_bridge.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/launch_m5.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/launch_m6_1.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/road_recovery.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/run_m5.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/run_m6.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        },
+        {
+          "path": "tools/__pycache__/run_m6_interactive.cpython-312.pyc",
+          "reason": "Generated Python bytecode"
+        }
+      ],
+      "files": [
+        {
+          "path": "docs/external-control-contract.md",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 22245,
+          "sha256": "793bc26036078147f98a70c43b5f46450d8365e19cd7b21deba76033a3150f41",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/docs/external-control-contract.md.source"
+        },
+        {
+          "path": "docs/telemetry-contract.md",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 14017,
+          "sha256": "a8cb2a5ca44ff84a40428c52efc12a0d90eea2027b699a355041bfaaeee3891d",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/docs/telemetry-contract.md.source"
+        },
+        {
+          "path": "include/carla_ego_runtime/simulator_control_channel.hpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 5122,
+          "sha256": "36a768985f0f15e6ed010b507a6bd51a3e09d2b62daf4bffbd45e9654b898736",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/include/carla_ego_runtime/simulator_control_channel.hpp.source"
+        },
+        {
+          "path": "include/carla_ego_runtime/simulator_control_facts.hpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 1790,
+          "sha256": "9f2412e4e87f222b4e07ac3af9d9d380c63de7b79225d8fede61e16858c0aabc",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/include/carla_ego_runtime/simulator_control_facts.hpp.source"
+        },
+        {
+          "path": "src/simulator_control_channel.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 31052,
+          "sha256": "5b535e177e3077c5eae457ac65b4f1ed2c42d95d3c1f8a350e590e85d47355fa",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/src/simulator_control_channel.cpp.source"
+        },
+        {
+          "path": "src/viss_access.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 13098,
+          "sha256": "7450fc93689f4e25ac8ed649403d7569fba8a906f4a1463fcc28c18203f3830f",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/src/viss_access.cpp.source"
+        },
+        {
+          "path": "src/vss.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 8995,
+          "sha256": "e588240e636e3722593ff64d02af5c5b4106dca4a609f0cb2a54260cd9a92144",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/src/vss.cpp.source"
+        },
+        {
+          "path": "tests/external_control_protocol_test.py",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 28000,
+          "sha256": "4a1f8cf05e3d5310fcd7c5e24df95a7cbfb59b7904b10400a72a4be896e6f950",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/external_control_protocol_test.py.source"
+        },
+        {
+          "path": "tests/keyboard_bridge_recovery_test.py",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 5611,
+          "sha256": "8200f09ff652eccd175f1ae977269fdc2d91dd133c4ce35f6363bf0dbc2c9055",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/keyboard_bridge_recovery_test.py.source"
+        },
+        {
+          "path": "tests/m6_1_tools_test.py",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 15364,
+          "sha256": "f8ab373683f2a185e25ad85a6ca00e8bdbf9ee56c0407c5937b9d649407a0fcf",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/m6_1_tools_test.py.source"
+        },
+        {
+          "path": "tests/m6_2_handover_test.py",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 9448,
+          "sha256": "e97dc5b67d25108765a7b1c382e42ead0a036f40006c1b43d6a4c0df30003eee",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/m6_2_handover_test.py.source"
+        },
+        {
+          "path": "tests/simulator_control_channel_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 23957,
+          "sha256": "d3f0aa245cedc5cec673c8a60650dbebd910877cb50445fede5bc4969cbebf09",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/simulator_control_channel_test.cpp.source"
+        },
+        {
+          "path": "tests/viss_network_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 32546,
+          "sha256": "b4d6e4a073523502a4f585ae4cf9073dc840632d5e21a374e10648a99252d162",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/viss_network_test.cpp.source"
+        },
+        {
+          "path": "tests/vss_projection_test.cpp",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 14911,
+          "sha256": "548dbe287bffd34c60836fffc031b8c02ff2b0b39491c5b07593a37fb9034513",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tests/vss_projection_test.cpp.source"
+        },
+        {
+          "path": "tools/KeyboardControl.swift",
+          "status": " M",
+          "mode": "100644",
+          "bytes": 63010,
+          "sha256": "128fdce4234462046789e74f38eea8420c71e041d1a11e25cae9f25d079b76d8",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tools/KeyboardControl.swift.source"
+        },
+        {
+          "path": "tools/external_control_client.py",
+          "status": " M",
+          "mode": "100755",
+          "bytes": 7860,
+          "sha256": "564d64a8e61fecddd8d90f3cb90ee12d67f08d4681cb32907847f96a004f1009",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tools/external_control_client.py.source"
+        },
+        {
+          "path": "tools/external_control_controller.py",
+          "status": " M",
+          "mode": "100755",
+          "bytes": 50140,
+          "sha256": "40f63b9fef1e71c13b0118f63ead4811c16f8a2d48bf505a551f62751e628487",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tools/external_control_controller.py.source"
+        },
+        {
+          "path": "tools/external_control_protocol.py",
+          "status": " M",
+          "mode": "100755",
+          "bytes": 47273,
+          "sha256": "67d9236ab4b4f0494e75a048a04b3f50861ea9ae91386db13112f90ac795c1bb",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tools/external_control_protocol.py.source"
+        },
+        {
+          "path": "tools/keyboard_control_bridge.py",
+          "status": " M",
+          "mode": "100755",
+          "bytes": 4748,
+          "sha256": "5dec101abe0067346d36905ff4aa5a229472da69ef5e5be859f32c77b691c427",
+          "archivePath": "inventory/snapshots/pi-jetson-worktrees-20261128/carla-reverse-control-1b68f128/files/tools/keyboard_control_bridge.py.source"
+        }
+      ],
+      "restoredTree": "ffc605d258dec301e4edc774bfd65f3e9b99dc6f"
+    }
+  ]
+}
