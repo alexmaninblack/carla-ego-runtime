@@ -167,6 +167,15 @@ VssSnapshot ProjectToVss(
       state.simulation_time_s);
   if (control_facts.has_value() &&
       control_facts->source_frame_id == state.frame_id) {
+    const bool safe_stop_park =
+        control_facts->active_mode == SimulatorDriveMode::kSafeStop &&
+        control_facts->selected_gear == 126;
+    if (control_facts->selected_gear &&
+        (control_facts->active_mode == SimulatorDriveMode::kManual ||
+         safe_stop_park)) {
+      Add(snapshot, "Vehicle.Powertrain.Transmission.SelectedGear",
+          static_cast<std::int64_t>(*control_facts->selected_gear));
+    }
     const auto drive_mode = DriveModeName(control_facts->active_mode);
     const auto transition_state =
         TransitionStateName(control_facts->transition_state);

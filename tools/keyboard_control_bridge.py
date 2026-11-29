@@ -19,7 +19,8 @@ from tools.external_control_client import ControlConnection, ControlRequestRejec
 def manual_command(connection, value):
     """A rejected input must stop motion, not permanently strand the UI."""
     try:
-        connection.command(float(value["throttle"]), float(value["brake"]), float(value["steering"]))
+        connection.command(float(value["throttle"]), float(value["brake"]), float(value["steering"]),
+                           gear=value.get("gear"))
         return True
     except ControlRequestRejected as error:
         if error.code not in ("invalid_command", "invalid_mode", "invalid_sequence", "orchestration_busy"):

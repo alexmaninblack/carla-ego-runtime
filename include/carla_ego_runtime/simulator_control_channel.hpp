@@ -30,6 +30,7 @@ struct SimulatorControlRecord {
   std::uint64_t reset_generation;
   bool reset_in_progress;
   bool reset_discontinuity;
+  std::optional<std::int8_t> selected_gear = std::nullopt;
 };
 
 struct SimulatorPhysicalFrame {

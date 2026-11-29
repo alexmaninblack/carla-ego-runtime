@@ -56,6 +56,7 @@ class AppliedControl:
     reset_requested: bool = False
     exercise_kind: Optional[str] = None
     exercise_id: Optional[str] = None
+    gear: Optional[str] = None
 
 
 def _uint64(value: Any, name: str) -> int:
@@ -78,6 +79,7 @@ def encode_controller_gateway_record(
     reset_generation: int,
     reset_in_progress: bool,
     reset_discontinuity: bool,
+    selected_gear: Optional[str] = None,
 ) -> bytes:
     if not isinstance(run_id, str) or not run_id or "\x00" in run_id:
         raise ValueError("run_id must be a non-empty string")
@@ -111,6 +113,12 @@ def encode_controller_gateway_record(
         "resetInProgress": reset_in_progress,
         "resetDiscontinuity": reset_discontinuity,
     }
+    if selected_gear is not None:
+        manual_selection = active_mode == "manual" and selected_gear in ("P", "R", "N", "D")
+        safe_stop_park = active_mode == "safe_stop" and selected_gear == "P"
+        if not (manual_selection or safe_stop_park):
+            raise ValueError("selected gear requires Manual or confirmed Safe Stop Park")
+        record["selectedGear"] = selected_gear
     payload = json.dumps(
         record, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -179,6 +187,7 @@ class ControllerFactsState:
         ego_actor_id: int,
         frame_id: int,
         simulation_time: float,
+        selected_gear: Optional[str] = None,
     ) -> bytes:
         payload = encode_controller_gateway_record(
             run_id=run_id,
@@ -191,6 +200,7 @@ class ControllerFactsState:
             reset_generation=self.reset_generation,
             reset_in_progress=self.reset_in_progress,
             reset_discontinuity=self._discontinuity_pending,
+            selected_gear=selected_gear,
         )
         self._discontinuity_pending = False
         if self.transition_state == "failed":
@@ -321,6 +331,7 @@ class ExternalControlState:
         available_modes: Optional[set[str]] = None,
         orchestration_reset_supported: bool = True,
         road_recovery_supported: bool = False,
+        manual_gear_supported: bool = False,
     ):
         if not token:
             raise ValueError("token must not be empty")
@@ -351,6 +362,7 @@ class ExternalControlState:
         self._mode_generation = 0
         self._orchestration_reset_supported = orchestration_reset_supported
         self._road_recovery_supported = road_recovery_supported
+        self._manual_gear_supported = manual_gear_supported
         self._orchestration: Optional[Dict[str, Any]] = None
         self._exercise: Optional[Dict[str, Any]] = None
         self._completed_frame: Optional[Dict[str, Any]] = None
@@ -477,6 +489,11 @@ class ExternalControlState:
             throttle = _number(message.get("throttle"), "throttle", 0.0, 1.0)
             brake = _number(message.get("brake"), "brake", 0.0, 1.0)
             steering = _number(message.get("steering"), "steering", -1.0, 1.0)
+            gear = message.get("gear")
+            if "gear" in message and (
+                version != 3 or not self._manual_gear_supported or gear not in ("P", "R", "N", "D")
+            ):
+                raise ControlProtocolError("invalid_command", "manual gear must be enabled and P, R, N, or D")
             if throttle > 0.0 and brake > 0.0:
                 raise ControlProtocolError(
                     "invalid_command", "throttle and brake cannot both be non-zero"
@@ -489,6 +506,7 @@ class ExternalControlState:
                 "throttle": throttle,
                 "brake": brake,
                 "steering": steering,
+                "gear": gear,
             }
             self._safe_stop_reason = "command"
             if recovering_from_safe_stop:
@@ -628,6 +646,7 @@ class ExternalControlState:
                 reset_requested=self._consume_reset_locked(),
                 exercise_kind=exercise["kind"] if exercise and exercise["state"] == "RUNNING" else None,
                 exercise_id=exercise["id"] if exercise and exercise["state"] == "RUNNING" else None,
+                gear=self._command.get("gear"),
             )
 
     def _finish_exercise_locked(self, state, reason, metrics):

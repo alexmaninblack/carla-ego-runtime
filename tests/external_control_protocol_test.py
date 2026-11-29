@@ -143,6 +143,24 @@ class ExternalControlStateTests(unittest.TestCase):
         with self.assertRaises(ControlProtocolError):
             command(self.state, session, 2, 1.2, throttle=0.2, brake=0.1)
 
+    def test_manual_gear_is_opt_in_and_cleared_on_command_timeout(self):
+        session = acquire(self.state)
+        with self.assertRaises(ControlProtocolError):
+            command(self.state, session, 1, 1.1, gear="R")
+
+        state = ExternalControlState("secret", 0.25, 1, manual_gear_supported=True)
+        session = acquire(state)
+        with self.assertRaises(ControlProtocolError):
+            command(state, session, 1, 1.1, gear="R")
+        for invalid in (None, "X", True):
+            with self.assertRaises(ControlProtocolError):
+                command(state, session, 1, 1.1, version=3, gear=invalid)
+        for sequence, gear in enumerate(("P", "R", "N", "D"), 1):
+            command(state, session, sequence, 1.1, version=3, gear=gear)
+            self.assertEqual(state.current_control(1.2).gear, gear)
+        self.assertIsNone(state.current_control(1.4).gear)
+        self.assertTrue(state.current_control(1.4).safe_stop)
+
     def test_heartbeat_does_not_keep_an_old_command_active(self):
         session = acquire(self.state)
         command(self.state, session, 1, 1.1, throttle=0.4)
@@ -424,6 +442,34 @@ class ControllerGatewayHandoffTests(unittest.TestCase):
         state.complete_transition("manual", reset_completed=False)
         with self.assertRaisesRegex(ValueError, "must increase"):
             state.begin_transition("autopilot", 1, False)
+
+    def test_selector_is_attached_to_each_completed_manual_frame(self):
+        state = ControllerFactsState()
+        state.begin_transition("manual", 1, False)
+        state.complete_transition("manual", reset_completed=False)
+
+        def completed(frame, gear):
+            return json.loads(state.completed_frame(
+                run_id="run-a", ego_actor_id=42, frame_id=frame,
+                simulation_time=frame / 10, selected_gear=gear,
+            ))
+
+        for frame, gear in enumerate(("P", "D", "N", "R", "N"), 1):
+            record = completed(frame, gear)
+            self.assertEqual((record["frameId"], record["selectedGear"]), (frame, gear))
+
+        with self.assertRaises(ValueError):
+            completed(6, "X")
+        state.begin_transition("safe_stop", 2, False)
+        state.complete_transition("safe_stop", reset_completed=False)
+        self.assertNotIn("selectedGear", completed(7, None))
+        self.assertEqual(completed(8, "P")["selectedGear"], "P")
+        with self.assertRaisesRegex(ValueError, "Safe Stop Park"):
+            completed(9, "N")
+        state.begin_transition("autopilot", 3, False)
+        state.complete_transition("autopilot", reset_completed=False)
+        with self.assertRaisesRegex(ValueError, "Safe Stop Park"):
+            completed(10, "P")
 
     def test_record_codec_rejects_invalid_values(self):
         values = {

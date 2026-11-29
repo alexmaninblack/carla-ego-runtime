@@ -80,6 +80,12 @@ class RecoveryTests(unittest.TestCase):
             connection.close.assert_not_called()
             emit.assert_called_once_with("mode_changed", mode="safe_stop", reason="command_rejected")
 
+    def test_manual_command_forwards_selected_gear(self):
+        connection = Mock()
+        self.assertTrue(bridge.manual_command(connection, dict(
+            throttle=0.0, brake=1.0, steering=0.0, gear="R")))
+        connection.command.assert_called_once_with(0.0, 1.0, 0.0, gear="R")
+
     def test_transport_and_lost_session_do_not_masquerade_as_input_rejection(self):
         for error in (OSError("closed"), ControlRequestRejected({"error": {"code": "invalid_session"}})):
             connection = Mock()
