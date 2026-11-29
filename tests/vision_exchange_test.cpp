@@ -5,6 +5,7 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 using namespace carla_ego_runtime;
 namespace j=boost::json;
@@ -44,11 +45,41 @@ int main(){try{
   duplicate=j::serialize(value);duplicate.insert(1,"\"k\\u0069nd\":\"assessment\",");Reject([&]{exchange->Publish(duplicate);});
   bad=value;bad["extra"]=true;Reject([&]{exchange->Publish(j::serialize(bad));});
   bad=value;bad["lead"].as_object()["valid"]=true;Reject([&]{exchange->Publish(j::serialize(bad));});
+  const auto publish_frame=[&](unsigned number,std::string_view live_epoch) {
+    const auto stamp=number*100000000LL;
+    Check(camera.Publish(number,stamp,stamp,"jpeg-"+std::to_string(number),live_epoch),"ordered capture admitted");
+    const auto latest=camera.Latest(number-1);
+    Check(latest && latest->frame==number,"ordered capture retained");
+    return Frame(j::parse(latest->metadata).as_object());
+  };
+  auto second=value;
+  second["producer"].as_object()["sequence"]=2;
+  second["input"].as_object()["sequence"]=2;
+  second["frames"]=j::array{publish_frame(3,epoch),publish_frame(4,epoch)};
+  Check(exchange->Publish(j::serialize(second))=="CURRENT","next frame pair and sequence accepted");
+  auto replay=second;
+  replay["producer"].as_object()["sequence"]=1;
+  replay["frames"]=j::array{publish_frame(5,epoch),publish_frame(6,epoch)};
+  Reject([&]{exchange->Publish(j::serialize(replay));}); // Even with newer frames.
+  auto older_frames=value;
+  older_frames["producer"].as_object()["sequence"]=3;
+  Reject([&]{exchange->Publish(j::serialize(older_frames));}); // Even with a newer sequence.
+  Check(j::parse(exchange->Observation()).as_object().at("sequence")==2,"replays do not advance the high-water mark");
+  Check(exchange->Publish(j::serialize(second))=="IDEMPOTENT","latest exact duplicate does not republish");
   std::this_thread::sleep_for(std::chrono::milliseconds(1010));Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"expiry clears display/context");
   observation=j::parse(exchange->Observation()).as_object();Check(observation.at("reason")=="RESULT_STALE"&&observation.at("path").is_null()&&observation.at("lead").is_null(),"stale public results withheld");
-  Check(exchange->Publish(j::serialize(value))=="IDEMPOTENT"&&!exchange->Latest(),"duplicate cannot revive stale display");
-  camera.Close();Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"detach clears");Reject([&]{exchange->Publish(j::serialize(value));});
+  Check(exchange->Publish(j::serialize(second))=="IDEMPOTENT"&&!exchange->Latest(),"duplicate cannot revive stale display");
+  camera.Close();Check(!exchange->Latest()&&!exchange->Context(source,epoch,1),"detach clears");Reject([&]{exchange->Publish(j::serialize(second));});
   observation=j::parse(exchange->Observation()).as_object();Check(observation.at("reason")=="SOURCE_NOT_SELECTED"&&observation.at("reference").is_null(),"detach clears public reference");
+  camera.Open(2,0);const auto new_epoch=camera.epoch();
+  Check(new_epoch!=epoch&&!exchange->Latest()&&!exchange->Context(source,epoch,4),"reattach starts with a new empty epoch");
+  auto first_in_new_epoch=value;
+  first_in_new_epoch["binding"].as_object()["sourceEpoch"]=new_epoch;
+  first_in_new_epoch["frames"]=j::array{publish_frame(1,new_epoch),publish_frame(2,new_epoch)};
+  Reject([&]{exchange->Publish(j::serialize(second));});
+  Check(exchange->Publish(j::serialize(first_in_new_epoch))=="CURRENT","new epoch can start at sequence one");
+  Check(j::parse(exchange->Observation()).as_object().at("sequence")==1,"old epoch cannot advance new high-water mark");
+  camera.Close();
   VisionCameraFrames native(source,true);native.Open(1,0);const auto native_epoch=native.epoch();
   const auto calibration=j::serialize(j::object{{"available",true},{"profile",j::object{{"id",native.calibration_id()}}}});
   Check(native.Publish(1,100000000,100000000,"one",native_epoch,std::chrono::steady_clock::now(),calibration),"native display first");
@@ -81,5 +112,5 @@ int main(){try{
   Check(!native.Publish(1,100000000,100000000,"regression",native_epoch)&&native.DisplayRetainedBytes()==0
     &&j::parse(native.NativeDisplay()).as_object().at("image").is_null(),"regression clears native presentation cache");
   native.Close();Check(native.DisplayRetainedBytes()==0&&j::parse(native.NativeDisplay()).as_object().at("image").is_null(),"close clears native pixels");
-  std::cout<<"Vision exact physical context, native matched display, schema/replay/absence/expiry/detach units: PASS\n";return 0;
+  std::cout<<"Vision exact context, publication order, native matched display, schema/replay/expiry/detach units: PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

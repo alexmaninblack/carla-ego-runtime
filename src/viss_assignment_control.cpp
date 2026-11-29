@@ -279,6 +279,10 @@ VissAssignmentState::HandleRequest(std::string_view request,
       json::object source;
       source["unitId"] = selected_source_->unit_id;
       source["nodeId"] = selected_source_->node_id;
+      if (selected_source_->platform_update_runtime_node_id) {
+        source["platformUpdateRuntimeNodeId"] =
+            *selected_source_->platform_update_runtime_node_id;
+      }
       source["selectedPlatformUnitCertificateSha256"] =
           selected_source_->selected_platform_unit_certificate_sha256;
       source["platformUpdateRuntimeCertificateSha256"] =
@@ -336,9 +340,17 @@ VissAssignmentState::HandleRequest(std::string_view request,
       return {ErrorPayload(request_id, "DETACH_REQUIRED", true, generation_),
               VissAssignmentMutation::None};
     }
-    if (!ExactKeys(source,
-                   {"unitId", "nodeId", "selectedPlatformUnitCertificateSha256",
-                    "platformUpdateRuntimeCertificateSha256"})) {
+    const auto *update_node = source.if_contains("platformUpdateRuntimeNodeId");
+    const auto valid_keys =
+        update_node == nullptr
+            ? ExactKeys(source,
+                        {"unitId", "nodeId", "selectedPlatformUnitCertificateSha256",
+                         "platformUpdateRuntimeCertificateSha256"})
+            : ExactKeys(source,
+                        {"unitId", "nodeId", "selectedPlatformUnitCertificateSha256",
+                         "platformUpdateRuntimeCertificateSha256",
+                         "platformUpdateRuntimeNodeId"});
+    if (!valid_keys || (update_node != nullptr && !update_node->is_string())) {
       return {ErrorPayload(request_id, "MALFORMED_REQUEST", false, generation_),
               VissAssignmentMutation::None};
     }
@@ -353,14 +365,19 @@ VissAssignmentState::HandleRequest(std::string_view request,
     }
     const auto selected_sha = AsString(selected_fingerprint->as_string());
     const auto runtime_sha = AsString(runtime_fingerprint->as_string());
+    std::optional<std::string> update_node_id;
+    if (update_node != nullptr) {
+      update_node_id = AsString(update_node->as_string());
+    }
     if (!IsCanonicalSha256(selected_sha) || !IsCanonicalSha256(runtime_sha) ||
-        selected_sha == runtime_sha) {
+        selected_sha == runtime_sha ||
+        (update_node_id && !IsCanonicalUuid(*update_node_id))) {
       return {
           ErrorPayload(request_id, "INVALID_ENROLLMENT", false, generation_),
           VissAssignmentMutation::None};
     }
-    selected_source_ =
-        SelectedSource{unit_id, node_id, selected_sha, runtime_sha};
+    selected_source_ = SelectedSource{unit_id, node_id, std::move(update_node_id),
+                                      selected_sha, runtime_sha};
     minimum_frame_exclusive_ = current_frame;
     ++generation_;
     auto response =
@@ -409,15 +426,18 @@ VissAssignmentState::Authorize(const VissCertificateIdentity &identity) const {
     return std::nullopt;
   }
   if (!IsSelectedBoundRole(identity.role) || !selected_source_.has_value() ||
-      identity.unit_id != selected_source_->unit_id ||
-      identity.node_id != selected_source_->node_id) {
+      identity.unit_id != selected_source_->unit_id) {
     return std::nullopt;
   }
-  const auto &expected =
-      identity.role == VissClientRole::SelectedPlatformUnit
-          ? selected_source_->selected_platform_unit_certificate_sha256
-          : selected_source_->platform_update_runtime_certificate_sha256;
-  if (identity.certificate_sha256 != expected) {
+  const auto &source = *selected_source_;
+  const bool update = identity.role == VissClientRole::PlatformUpdateRuntime;
+  const auto &node = update && source.platform_update_runtime_node_id
+                         ? *source.platform_update_runtime_node_id
+                         : source.node_id;
+  const auto &fingerprint = update
+                                ? source.platform_update_runtime_certificate_sha256
+                                : source.selected_platform_unit_certificate_sha256;
+  if (identity.node_id != node || identity.certificate_sha256 != fingerprint) {
     return std::nullopt;
   }
   return VissSessionAccess{identity.role, generation_,

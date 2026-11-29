@@ -47,6 +47,7 @@ private:
   struct SelectedSource {
     std::string unit_id;
     std::string node_id;
+    std::optional<std::string> platform_update_runtime_node_id;
     std::string selected_platform_unit_certificate_sha256;
     std::string platform_update_runtime_certificate_sha256;
   };

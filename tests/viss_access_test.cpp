@@ -1,4 +1,5 @@
 #include "carla_ego_runtime/viss_access.hpp"
+#include "../src/vision_request_slots.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
@@ -11,6 +12,26 @@
 #include <string>
 
 namespace {
+
+constexpr bool IndependentVisionRequestSlots() {
+  using VisionRequest = carla_ego_runtime::VisionRequestKind;
+  carla_ego_runtime::VisionRequestSlots slots;
+  if (slots.Acquire(VisionRequest::None) ||
+      !slots.Acquire(VisionRequest::Context) ||
+      !slots.Acquire(VisionRequest::Assessment) || slots.Count() != 2 ||
+      slots.Acquire(VisionRequest::Context) || slots.Acquire(VisionRequest::Assessment)) return false;
+  slots.Release(VisionRequest::Context);
+  if (slots.Count() != 1 || slots.Acquire(VisionRequest::Assessment) ||
+      !slots.Acquire(VisionRequest::Context)) return false;
+  slots.Release(VisionRequest::Assessment);
+  if (slots.Count() != 1 || slots.Acquire(VisionRequest::Context) ||
+      !slots.Acquire(VisionRequest::Assessment)) return false;
+  slots.Release(VisionRequest::Context);
+  slots.Release(VisionRequest::Assessment);
+  return slots.Count() == 0;
+}
+
+static_assert(IndependentVisionRequestSlots());
 
 int failures = 0;
 

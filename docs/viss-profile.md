@@ -161,6 +161,13 @@ request of at most 4096 bytes. Selection uses an exact generation compare-and-
 swap, canonical Unit/Main Node UUIDs, and distinct fingerprints for both
 selected roles. Replacement requires an explicit detach.
 
+A split-node selection can include `selectedSource.platformUpdateRuntimeNodeId`
+with the canonical Cloud Node UUID of the Secondary in the same Unit.
+`selectedSource.nodeId` remains the Main Node for platform telemetry and
+detach. The update certificate must name the Secondary and match the
+registered update fingerprint. Status echoes the Secondary UUID for
+reconciliation. Existing clients can omit it to bind both roles to Main.
+
 Strict mode admits at most one live session for each of four roles and at most
 four sessions globally. The selected Platform Unit follows the compiled
 D4-006 selected-transport read policy. Platform Update Runtime can read only

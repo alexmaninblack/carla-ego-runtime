@@ -199,6 +199,51 @@ int main() {
   Check(!state.Authorize(selected_identity).has_value(),
         "detached selected certificate cannot reconnect");
 
+  const std::string secondary = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+  VissAssignmentState split(7, dashboard_sha, qualification_sha);
+  auto request = Parse(select);
+  auto &split_source = request.at("selectedSource").as_object();
+  split_source["platformUpdateRuntimeNodeId"] = "not-a-node";
+  response = Parse(split.HandleRequest(json::serialize(request), 41, {}).payload);
+  Check(StringAt(response, "reason") == "INVALID_ENROLLMENT" &&
+            !split.selected() && split.generation() == 7,
+        "malformed Secondary does not change the assignment");
+  split_source["platformUpdateRuntimeNodeId"] = secondary;
+  Check(split.HandleRequest(json::serialize(request), 42, {}).mutation ==
+            VissAssignmentMutation::Selected,
+        "split selection uses the existing generation gate");
+  response = Parse(
+      split.HandleRequest(
+               R"({"schemaVersion":1,"action":"status","requestId":"split"})",
+               43, {})
+          .payload);
+  Check(response.at("selectedSource").as_object() == split_source,
+        "status reports both role bindings exactly");
+  Check(split.Authorize(selected_identity).has_value(),
+        "Main still authenticates for platform telemetry");
+  VissCertificateIdentity secondary_update{VissClientRole::PlatformUpdateRuntime,
+                                           unit, secondary, runtime_sha};
+  const auto update_access = split.Authorize(secondary_update);
+  Check(update_access && update_access->assignment_generation == 8 &&
+            update_access->minimum_frame_exclusive == 42,
+        "Secondary update role receives the same fresh-frame gate");
+  secondary_update.node_id = node;
+  Check(!split.Authorize(secondary_update),
+        "update fingerprint cannot substitute the Main identity");
+  secondary_update.node_id = secondary;
+  secondary_update.certificate_sha256 = selected_sha;
+  Check(!split.Authorize(secondary_update),
+        "Main fingerprint cannot authenticate the update role");
+  secondary_update.certificate_sha256 = runtime_sha;
+  secondary_update.unit_id = "22222222-3333-4444-8555-666666666666";
+  Check(!split.Authorize(secondary_update),
+        "Secondary update certificate must belong to the selected Unit");
+  secondary_update.unit_id = unit;
+  Check(split.HandleRequest(detach, 45, {}).mutation ==
+            VissAssignmentMutation::Detached &&
+            !split.Authorize(secondary_update),
+        "Main detach revokes the Secondary update role");
+
   Check(state
             .Authorize(
                 {VissClientRole::EngineeringDashboard, {}, {}, dashboard_sha})

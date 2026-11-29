@@ -461,12 +461,16 @@ std::string AssignmentRequest(const std::filesystem::path &socket_file,
 
 std::string SelectRequest(std::uint64_t generation, std::string_view unit,
                           std::string_view node, const PemIdentity &selected,
-                          const PemIdentity &runtime) {
+                          const PemIdentity &runtime,
+                          std::string_view update_node = {}) {
   json::object source;
   source["unitId"] = unit;
   source["nodeId"] = node;
   source["selectedPlatformUnitCertificateSha256"] = selected.fingerprint;
   source["platformUpdateRuntimeCertificateSha256"] = runtime.fingerprint;
+  if (!update_node.empty()) {
+    source["platformUpdateRuntimeNodeId"] = update_node;
+  }
   json::object request;
   request["schemaVersion"] = 1;
   request["action"] = "select";
@@ -505,6 +509,7 @@ int main() {
     constexpr auto node1 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     constexpr auto unit2 = "22222222-3333-4444-8555-666666666666";
     constexpr auto node2 = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+    constexpr auto secondary = "cccccccc-dddd-4eee-8fff-aaaaaaaaaaaa";
     const auto selected_uri = [](std::string_view role, std::string_view unit,
                                  std::string_view node) {
       return std::string("urn:aosedge:demo:viss-client:v1:") +
@@ -527,7 +532,7 @@ int main() {
     const auto selected2 = pki.Client(
         "selected-2", selected_uri("selected-platform-unit", unit2, node2));
     const auto runtime2 = pki.Client(
-        "runtime-2", selected_uri("platform-update-runtime", unit2, node2));
+        "runtime-2", selected_uri("platform-update-runtime", unit2, secondary));
     const auto unknown =
         pki.Client("unknown", "urn:aosedge:demo:viss-client:v1:unknown-role");
     const auto additional_san =
@@ -736,7 +741,8 @@ int main() {
 
     assignment = ParseObject(
         AssignmentRequest(pki.assignment_socket(),
-                          SelectRequest(2, unit2, node2, selected2, runtime2)));
+                          SelectRequest(2, unit2, node2, selected2, runtime2,
+                                        secondary)));
     Check(StringAt(assignment, "result") == "ACCEPTED",
           "new Unit assignment accepted after detach");
     Client selected2_client(server.bound_port(), pki.ca_file(), selected2);
@@ -752,6 +758,14 @@ int main() {
           "new Unit receives only a post-assignment frame");
 
     Client runtime2_client(server.bound_port(), pki.ca_file(), runtime2);
+    response = ParseObject(runtime2_client.Request(
+        R"({"action":"get","path":"Vehicle.Speed","requestId":"secondary-safe-stop"})"));
+    Check(!response.contains("error") &&
+              response.at("data").as_object().at("dp").as_object().at("value") ==
+                  "30",
+          "Secondary receives Safe Stop data through the real mTLS endpoint");
+    Check(ParseObject(runtime2_client.Request(advisory_set)).contains("error"),
+          "Secondary update client has no advisory write authority");
     Client qualification2_client(server.bound_port(), pki.ca_file(),
                                  qualification);
     Check(ConnectionRejected(server.bound_port(), pki.ca_file(), dashboard),

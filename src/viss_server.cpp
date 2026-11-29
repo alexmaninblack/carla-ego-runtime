@@ -2,6 +2,7 @@
 
 #include "carla_ego_runtime/viss_access.hpp"
 #include "carla_ego_runtime/viss_assignment_control.hpp"
+#include "vision_request_slots.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
@@ -109,7 +110,8 @@ public:
     }
     config_.max_clients = std::min(config_.max_clients, kStrictMaximumRoleConnections)
                          + (config_.vision_camera ? 1 : 0)
-                         + (config_.vision_context_read || config_.vision_assessment_publish ? 1 : 0);
+                         + (config_.vision_context_read ? 1 : 0)
+                         + (config_.vision_assessment_publish ? 1 : 0);
     assignment_state_ = std::make_unique<VissAssignmentState>(
         *config_.initial_assignment_generation,
         config_.engineering_dashboard_certificate_sha256,
@@ -344,8 +346,9 @@ private:
             (context_path && (!config_.vision_context_read || upgrade_request_.method()!=http::verb::get || !upgrade_request_.body().empty())) ||
             (result_path && (!config_.vision_assessment_publish || upgrade_request_.method()!=http::verb::post || upgrade_request_[http::field::content_type]!="application/json" || upgrade_request_.body().empty()))){
           RejectUpgrade(http::status::not_found);return;}
-        const auto access=owner_.AuthorizePeer(websocket_.next_layer().native_handle(),false,true);
-        if(!access){RejectUpgrade(http::status::forbidden);return;}access_=*access;exchange_=true;
+        const auto request=context_path?VisionRequestKind::Context:VisionRequestKind::Assessment;
+        const auto access=owner_.AuthorizePeer(websocket_.next_layer().native_handle(),false,request);
+        if(!access){RejectUpgrade(http::status::forbidden);return;}access_=*access;exchange_=request;
         VisionRequest(context_path,target);return;
       }
       const bool camera_path = upgrade_request_.target() == kVisionCameraPath;
@@ -600,7 +603,7 @@ private:
     bool accepted_ = false;
     bool finished_ = false;
     bool media_ = false;
-    bool exchange_ = false;
+    VisionRequestKind exchange_ = VisionRequestKind::None;
     bool media_writing_ = false;
     std::uint64_t media_last_frame_ = 0;
     std::string media_header_,media_part_;
@@ -615,9 +618,9 @@ private:
     }
   }
 
-  std::optional<VissSessionAccess> AuthorizePeer(SSL *ssl_handle,bool media=false,bool exchange=false) {
+  std::optional<VissSessionAccess> AuthorizePeer(SSL *ssl_handle,bool media=false,VisionRequestKind exchange=VisionRequestKind::None) {
     if (!config_.strict_client_authentication) {
-      if(media || exchange)return std::nullopt;
+      if(media || exchange!=VisionRequestKind::None)return std::nullopt;
       return VissSessionAccess{};
     }
     std::unique_ptr<X509, decltype(&X509_free)> certificate(
@@ -634,9 +637,10 @@ private:
       return std::nullopt;
     }
     const auto index = RoleIndex(access->role);
-    if(exchange){
-      if(!config_.vision_camera || (!config_.vision_context_read && !config_.vision_assessment_publish) || access->role!=VissClientRole::SelectedPlatformUnit || active_exchange_!=0)return std::nullopt;
-      ++active_exchange_;return access;
+    if(exchange!=VisionRequestKind::None){
+      const bool enabled=exchange==VisionRequestKind::Context?config_.vision_context_read:config_.vision_assessment_publish;
+      if(!config_.vision_camera || !enabled || access->role!=VissClientRole::SelectedPlatformUnit || !active_exchange_.Acquire(exchange))return std::nullopt;
+      return access;
     }
     if(media){
       if(!config_.vision_camera || access->role!=VissClientRole::SelectedPlatformUnit || active_media_!=0)return std::nullopt;
@@ -650,8 +654,8 @@ private:
     return access;
   }
 
-  void ReleaseRole(VissClientRole role,bool media=false,bool exchange=false) {
-    if(exchange){if(active_exchange_>0)--active_exchange_;return;}
+  void ReleaseRole(VissClientRole role,bool media=false,VisionRequestKind exchange=VisionRequestKind::None) {
+    if(exchange!=VisionRequestKind::None){active_exchange_.Release(exchange);return;}
     if(media){if(active_media_>0)--active_media_;return;}
     if (!config_.strict_client_authentication) {
       return;
@@ -671,7 +675,7 @@ private:
   }
 
   VissActiveRoleCounts ActiveRoleCounts() const {
-    return {active_roles_[RoleIndex(VissClientRole::SelectedPlatformUnit)]+active_media_+active_exchange_,
+    return {active_roles_[RoleIndex(VissClientRole::SelectedPlatformUnit)]+active_media_+active_exchange_.Count(),
             active_roles_[RoleIndex(VissClientRole::PlatformUpdateRuntime)],
             active_roles_[RoleIndex(VissClientRole::EngineeringDashboard)],
             active_roles_[RoleIndex(VissClientRole::QualificationClient)]};
@@ -736,7 +740,7 @@ private:
   std::unique_ptr<VissAssignmentControl> assignment_control_;
   std::array<std::uint64_t, 5> active_roles_{};
   std::uint64_t active_media_=0;
-  std::uint64_t active_exchange_=0;
+  VisionRequestSlots active_exchange_;
   std::atomic<bool> running_{false};
   std::atomic<std::uint16_t> bound_port_{0};
   std::atomic<std::uint64_t> accepted_connections_{0};
