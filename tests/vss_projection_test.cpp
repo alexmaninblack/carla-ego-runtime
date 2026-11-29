@@ -201,6 +201,29 @@ int main() {
             expected + " drive mode mapping is exact");
     }
   }
+  auto manual_selector = control_facts;
+  manual_selector.active_mode = SimulatorDriveMode::kManual;
+  manual_selector.selected_gear = 127;
+  const auto selected = ProjectToVss(state, std::nullopt, manual_selector);
+  const auto *selector = Find(selected, "Vehicle.Powertrain.Transmission.SelectedGear");
+  Check(selector && std::get<std::int64_t>(selector->value) == 127 &&
+            selector->timestamp == selected.timestamp,
+        "accepted Drive is projected independently on the current frame");
+  auto stopped_selector = manual_selector;
+  stopped_selector.active_mode = SimulatorDriveMode::kSafeStop;
+  stopped_selector.selected_gear = 126;
+  const auto stopped = ProjectToVss(state, std::nullopt, stopped_selector);
+  const auto *parked = Find(stopped, "Vehicle.Powertrain.Transmission.SelectedGear");
+  Check(parked && std::get<std::int64_t>(parked->value) == 126,
+        "confirmed Safe Stop Park is projected");
+  stopped_selector.active_mode = SimulatorDriveMode::kAutopilot;
+  Check(!Find(ProjectToVss(state, std::nullopt, stopped_selector),
+              "Vehicle.Powertrain.Transmission.SelectedGear"),
+        "Autopilot never projects Park");
+  ++manual_selector.source_frame_id;
+  Check(!Find(ProjectToVss(state, std::nullopt, manual_selector),
+              "Vehicle.Powertrain.Transmission.SelectedGear"),
+        "selector from a different frame is omitted");
 
   const std::array<std::pair<SimulatorTransitionState, std::string>, 3>
       transition_cases{{

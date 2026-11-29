@@ -36,6 +36,7 @@ struct Control: Encodable {
     let throttle: Double
     let brake: Double
     let steering: Double
+    let gear: String?
 }
 
 // Stable native UI semantics, independent of captions and desktop coordinates.
@@ -125,6 +126,23 @@ final class ControlView: NSView {
     var throttle = 0.0
     var brake = 1.0
     var steering = 0.0
+    private let manualGears = ProcessInfo.processInfo.environment["SDV_DRIVING_GEARS"] == "1"
+    private var selectedGear = "N"
+    private let gears = ["P", "R", "N", "D"]
+    private var canSelectGear: Bool {
+        manualGears && mode == "manual" && !awaitingOperator &&
+            !sceneBusy && !pressed.contains(126)
+    }
+
+    private func gearRect(_ index: Int) -> NSRect {
+        NSRect(x: 174 + 82 * index, y: 76, width: 72, height: 32)
+    }
+
+    private func selectGear(_ value: String) {
+        guard canSelectGear else { return }
+        selectedGear = value
+        needsDisplay = true
+    }
     var pressed = Set<UInt16>()
     var onControl: ((Control) -> Void)?
     var onMode: ((String) -> Void)?
@@ -147,7 +165,12 @@ final class ControlView: NSView {
     }
     private var lastUpdate = ProcessInfo.processInfo.systemUptime
 
-    private let statusRect = NSRect(x: 24, y: 526, width: 472, height: 52)
+    var compact = false
+    var compactSpeed: Double?
+    var compactUpdatedAt: TimeInterval = 0
+    private var statusRect: NSRect {
+        NSRect(x: 24, y: compact ? 118 : 526, width: 472, height: compact ? 33 : 52)
+    }
     private let scenarioButtonRect = NSRect(x: 18, y: 94, width: 484, height: 54)
     private let manualButtonRect = NSRect(x: 18, y: 22, width: 150, height: 48)
     private let autopilotButtonRect = NSRect(x: 185, y: 22, width: 150, height: 48)
@@ -200,7 +223,7 @@ final class ControlView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         // Keep the existing drawing and hit-test coordinates in one logical canvas.
-        setBoundsSize(NSSize(width: 520, height: 600))
+        setBoundsSize(NSSize(width: 520, height: compact ? 165 : 600))
     }
 
     override func viewDidMoveToWindow() {
@@ -220,6 +243,15 @@ final class ControlView: NSView {
             if availableModes.contains("autopilot") { onMode?("autopilot") }  // A
         case 1:
             if availableModes.contains("scenario") { onMode?("scenario") }  // S
+        case 35, 15, 45, 2:
+            if !event.isARepeat {
+                switch event.keyCode {
+                case 35: selectGear("P")
+                case 15: selectGear("R")
+                case 45: selectGear("N")
+                default: selectGear("D")
+                }
+            }
         case 49: onMode?("safe_stop")            // Space
         case 53: onExit?()                        // Escape
         case 123, 124, 125, 126:
@@ -244,6 +276,7 @@ final class ControlView: NSView {
     }
 
     func setMode(_ selected: String, reason: String = "") {
+        if mode != selected { selectedGear = "N" }
         mode = selected
         awaitingOperator = selected == "manual" && reason == "manual_ready"
         pressed.removeAll()
@@ -346,13 +379,19 @@ final class ControlView: NSView {
                 steeringTarget,
                 (steeringTarget == 0 ? 2.8 : 1.6) * elapsed
             )
-            onControl?(Control(throttle: throttle, brake: brake, steering: steering))
+            onControl?(Control(throttle: throttle, brake: brake, steering: steering,
+                               gear: manualGears ? selectedGear : nil))
         }
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if compact && manualGears,
+           let index = gears.indices.first(where: { gearRect($0).contains(point) }) {
+            selectGear(gears[index])
+            return
+        }
         // The same current rectangles/guards back mouse and Accessibility input.
         if let button = DrivingButton.allCases.first(where: {
             $0.presented(hasScenes: onScene != nil) && buttonRect($0).contains(point)
@@ -472,8 +511,36 @@ final class ControlView: NSView {
             statusBorder = NSColor(calibratedRed: 0.82, green: 0.34, blue: 0.34, alpha: 1)
         }
         roundedCard(statusRect, fill: statusFill.withAlphaComponent(0.10), border: statusBorder, lineWidth: 1.5)
-        centeredText(statusDetail, in: statusRect, size: 15, color: ink, bold: true)
+        let status = manualGears && mode == "manual" && !awaitingOperator
+            ? "Selected \(selectedGear)   ·   P Park   R Reverse   N Neutral   D Drive" : statusDetail
+        centeredText(status, in: statusRect, size: 15, color: ink, bold: true)
 
+        if compact {
+            let fresh = ProcessInfo.processInfo.systemUptime - compactUpdatedAt <= 5
+            let speed = fresh ? compactSpeed.map { String(format: "%.1f km/h", $0) } : nil
+            let summary = speed ?? "NO FRESH TELEMETRY"
+            if manualGears {
+                centeredText(summary, in: NSRect(x: 18, y: 76, width: 144, height: 32),
+                             size: 13, color: ink, bold: true)
+                let titles = ["P Park", "R Reverse", "N Neutral", "D Drive"]
+                for (index, title) in titles.enumerated() {
+                    let selected = mode == "manual" && selectedGear == gears[index]
+                    let accent = NSColor.controlAccentColor
+                    actionButton(title, rect: gearRect(index),
+                                 fill: accent.withAlphaComponent(canSelectGear ? 0.18 : 0.07),
+                                 border: accent.withAlphaComponent(canSelectGear ? 0.68 : 0.25),
+                                 textColor: canSelectGear ? ink : NSColor.secondaryLabelColor,
+                                 selected: selected)
+                }
+                centeredText("↑ Throttle   ↓ Brake   ← → Steer",
+                             in: NSRect(x: 18, y: 4, width: 484, height: 14),
+                             size: 11, color: ink, bold: false)
+            } else {
+                centeredText(summary + "   ·   ↑ Throttle   ↓ Brake   ← → Steer",
+                             in: NSRect(x: 18, y: 76, width: 484, height: 30),
+                             size: 14, color: ink, bold: true)
+            }
+        } else {
         let arrowsEnabled = mode == "manual"
         keycap("↑  THROTTLE", rect: throttleKeyRect, enabled: arrowsEnabled)
         keycap("←  STEER LEFT", rect: steerLeftKeyRect, enabled: arrowsEnabled)
@@ -585,6 +652,8 @@ final class ControlView: NSView {
                 textColor: NSColor(calibratedRed: 0.34, green: 0.16, blue: 0.54, alpha: 1),
                 selected: mode == "scenario"
             )
+        }
+
         }
 
         actionButton(
@@ -892,8 +961,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
-        let combined = !telemetryCommand.isEmpty
+        let compact = ProcessInfo.processInfo.environment["SDV_DRIVING_LAYOUT"] == "compact"
+        NSApp.setActivationPolicy(compact ? .accessory : .regular)
+        let combined = !compact && !telemetryCommand.isEmpty
         let content: NSView
         if combined {
             let workspace = DrivingWorkspace(frame: NSRect(x: 0, y: 0, width: 1040, height: 600))
@@ -901,24 +971,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             telemetryView = workspace.telemetry
             content = workspace
         } else {
-            view = ControlView(frame: NSRect(x: 0, y: 0, width: 520, height: 600))
+            view = ControlView(frame: NSRect(x: 0, y: 0, width: 520, height: compact ? 165 : 600))
+            view.compact = compact
             content = view
         }
-        window = NSWindow(
-            contentRect: content.frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
+        if compact {
+            let panel = NSPanel(contentRect: content.frame, styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.level = .floating
+            panel.isFloatingPanel = true
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
+            window = panel
+        } else {
+            window = NSWindow(contentRect: content.frame,
+                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        }
         window.title = combined ? "CARLA — Driving Control & Telemetry" : "CARLA — Live Driving Control"
         window.setAccessibilityIdentifier("driving.window")
         window.contentView = content
         content.autoresizingMask = [.width, .height]
-        window.contentMinSize = combined ? NSSize(width: 900, height: 470) : NSSize(width: 360, height: 390)
+        window.contentMinSize = compact ? content.frame.size :
+            combined ? NSSize(width: 900, height: 470) : NSSize(width: 360, height: 390)
         window.delegate = self
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            window.setFrameOrigin(NSPoint(x: frame.maxX - 550, y: frame.maxY - 640))
+            if compact {
+                window.setFrameOrigin(NSPoint(x: frame.maxX - window.frame.width - 18,
+                                              y: frame.minY + 18))
+            } else {
+                window.setFrameOrigin(NSPoint(x: frame.maxX - 550, y: frame.maxY - 640))
+            }
         }
         view.onControl = { [weak self] control in self?.send(control) }
         view.onMode = { [weak self] mode in self?.selectMode(mode) }
@@ -940,8 +1023,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             source.resume()
             signalSources.append(source)
         }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if compact {
+            window.orderFrontRegardless()
+            window.makeKey()
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         startBridge()
         startTelemetry()
         if !connectivityCommand.isEmpty {
@@ -950,8 +1038,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.requestConnectivity("status")
             }
         }
-        jsonLine("keyboard_ui_ready", fields: ["state": "safe_stop"])
+        jsonLine("keyboard_ui_ready", fields: ["state": "safe_stop", "compact": compact,
+                 "windowNumber": window.windowNumber])
     }
+
 
     func toggleConnectivity() {
         let fresh = ProcessInfo.processInfo.systemUptime - connectivityReadAt <= 15
@@ -1137,6 +1227,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard line.count <= 65535,
                   let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             telemetryView?.accept(value)
+            if view.compact, value["schemaVersion"] as? Int == 1,
+               value["source"] as? String == "gateway-viss" {
+                let signals = value["signals"] as? [String: String] ?? [:]
+                let speed = Double(signals["Vehicle.Speed"] ?? "")
+                view.compactSpeed = value["state"] as? String == "LIVE" && speed?.isFinite == true ? speed : nil
+                view.compactUpdatedAt = ProcessInfo.processInfo.systemUptime
+                view.needsDisplay = true
+            }
         }
     }
 

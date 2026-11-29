@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace carla_ego_runtime {
 
@@ -29,14 +30,16 @@ struct SimulatorControlFacts {
       SimulatorTransitionState applied_transition_state,
       std::uint64_t accepted_control_generation,
       std::uint64_t successful_reset_generation, bool is_reset_in_progress,
-      bool is_reset_discontinuity)
+      bool is_reset_discontinuity,
+      std::optional<std::int8_t> accepted_selected_gear = std::nullopt)
       : source_frame_id(attributable_source_frame_id),
         active_mode(applied_mode),
         transition_state(applied_transition_state),
         control_generation(accepted_control_generation),
         reset_generation(successful_reset_generation),
         reset_in_progress(is_reset_in_progress),
-        reset_discontinuity(is_reset_discontinuity) {}
+        reset_discontinuity(is_reset_discontinuity),
+        selected_gear(accepted_selected_gear) {}
 
   std::uint64_t source_frame_id;
   SimulatorDriveMode active_mode;
@@ -45,6 +48,7 @@ struct SimulatorControlFacts {
   std::uint64_t reset_generation;
   bool reset_in_progress;
   bool reset_discontinuity;
+  std::optional<std::int8_t> selected_gear;
 };
 
 }  // namespace carla_ego_runtime

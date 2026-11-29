@@ -265,6 +265,38 @@ Steering ranges from -1 (left) to 1 (right). Simultaneous non-zero throttle and
 brake are rejected. Commands outside `manual` mode are rejected and never
 applied. A valid command refreshes command freshness and the ownership lease.
 
+In simulator runs launched with `--manual-gears`, v3 commands may also
+specify `"gear":"P"`, `"gear":"R"`, `"gear":"N"` or `"gear":"D"`. Without this option
+the existing command format remains in use. With it enabled, commands
+without a gear retain forward driving. On the native panel with
+`SDV_DRIVING_GEARS=1`, enter Manual with M, then select P, R, N or D
+with the corresponding key. The compact Driving Control window also has
+clickable P, R, N and D buttons. The tick owner holds the brake while changing
+direction and applies a change at or below 0.3 km/h with the accelerator
+released. Neutral selects CARLA gear zero and holds the brake. Park holds
+gear zero with the service brake and handbrake engaged. Park is published
+after a completed frame confirms that state at or below 0.3 km/h. With
+manual gears enabled, Safe Stop applies full braking and engages Park after
+the actor stops. It keeps the service brake and handbrake engaged until the
+operator selects another mode.
+
+For an accepted manual selection, the controller attaches `selectedGear`
+to each matching completed simulator frame. The gateway publishes it as
+`Vehicle.Powertrain.Transmission.SelectedGear` (`P=126`, `R=-1`,
+`N=0`, `D=127`), including while stopped. `CurrentGear` continues to follow
+CARLA's observed gear. Safe Stop attaches only confirmed Park to each
+matching completed frame. Before confirmation or when the matching frame
+is missing, the selector signal is unavailable. Deploy the gateway before
+the updated controller so the optional field can be decoded in Safe Stop.
+
+The packaged M4 simulator can retain a nonzero gear on a stopped
+transition to neutral, including during the intermediate request that
+normally clears reverse. If the reported gear remains nonzero after
+600 ms, the controller reapplies that actor's existing physics
+configuration once with the brakes held and requests neutral. This
+workaround keeps the actor and its position. Remove it when the pinned
+simulator applies gear zero reliably from a manual control command.
+
 ## Heartbeat and release
 
 ```json

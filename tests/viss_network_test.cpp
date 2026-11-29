@@ -17,6 +17,7 @@
 
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -269,16 +270,20 @@ private:
 };
 
 void Publish(carla_ego_runtime::LatestVssSignalStore &store,
-             std::uint64_t frame, double speed) {
-  carla_ego_runtime::VssSnapshot snapshot;
-  snapshot.frame_id = frame;
-  snapshot.simulation_time_s = static_cast<double>(frame) * 0.05;
-  snapshot.timestamp = "2026-08-12T12:34:56.789Z";
-  snapshot.data_points = {
-      {"Vehicle.Speed", speed, snapshot.timestamp},
-      {"Vehicle.CurrentLocation.Latitude", 52.520008, snapshot.timestamp},
-      {"Vehicle.CarlaSimulation.FrameId", frame, snapshot.timestamp}};
-  Check(store.Publish(std::move(snapshot)), "network snapshot published");
+             std::uint64_t frame, double speed,
+             std::optional<std::int8_t> selector = std::nullopt) {
+  using namespace carla_ego_runtime;
+  NormalizedVehicleState state;
+  state.frame_id = frame;
+  state.simulation_time_s = static_cast<double>(frame) * 0.05;
+  state.speed_mps = speed / 3.6;
+  NormalizedGnssFix fix;
+  fix.latitude_deg = 52.520008;
+  const SimulatorControlFacts facts{
+      frame, SimulatorDriveMode::kManual, SimulatorTransitionState::kStable,
+      1, 0, false, false, selector};
+  Check(store.Publish(ProjectToVss(state, fix, facts)),
+        "network snapshot published");
 }
 
 class Client {
@@ -578,6 +583,65 @@ int main() {
     Check(StringAt(response, "action") == "get",
           "Runtime receives an allowed Safe Stop path");
 
+    const auto read_value = [&selected_client](std::string_view path) {
+      const auto readback = ParseObject(selected_client.Request(
+          json::serialize(json::object{{"action", "get"}, {"path", path},
+                                       {"requestId", "gear-readback"}})));
+      return StringAt(readback.at("data").as_object().at("dp").as_object(),
+                      "value");
+    };
+    constexpr std::string_view selector_path =
+        "Vehicle.Powertrain.Transmission.SelectedGear";
+    const std::array<std::int8_t, 6> selector_sequence{126, 127, 0, -1, 126, 0};
+    for (std::size_t index = 0; index < selector_sequence.size(); ++index) {
+      Publish(store, 3 + index, 0.0, selector_sequence[index]);
+      server.NotifySnapshot();
+      Check(read_value(selector_path) ==
+                std::to_string(selector_sequence[index]),
+            "selected platform gets each stopped selector position over mTLS");
+      Check(read_value("Vehicle.Speed") == "0" &&
+                read_value("Vehicle.Powertrain.Transmission.CurrentGear") ==
+                    "0",
+            "selector updates preserve zero speed and the observed gear");
+    }
+    Check(ParseObject(selected_client.Request(
+              R"({"action":"set","path":"Vehicle.Powertrain.Transmission.SelectedGear","requestId":"selector-write","value":"-1"})"))
+              .contains("error"),
+          "selected platform cannot write the selector");
+
+    constexpr auto subscribe_gear = R"({
+      "action":"subscribe","path":"Vehicle","requestId":"gear-stream",
+      "filter":[
+        {"variant":"paths","parameter":["Speed","Powertrain.Transmission.SelectedGear"]},
+        {"variant":"timebased","parameter":{"period":"100"}}
+      ]
+    })";
+    const auto stream = ParseObject(selected_client.Request(subscribe_gear));
+    const auto subscription_id = StringAt(stream, "subscriptionId");
+    if (subscription_id.empty()) {
+      throw std::runtime_error("stopped gearbox stream subscription failed");
+    }
+    const auto update = ParseObject(selected_client.Read());
+    const auto &points = update.at("data").as_array();
+    const auto neutral = std::find_if(
+        points.begin(), points.end(), [selector_path](const auto &point) {
+          return StringAt(point.as_object(), "path") == selector_path;
+        });
+    Check(neutral != points.end() &&
+              StringAt(neutral->as_object().at("dp").as_object(), "value") == "0",
+          "provider subscription delivers neutral alongside the stopped speed");
+
+    Publish(store, 9, 0.0);
+    server.NotifySnapshot();
+    const auto without_selector = ParseObject(selected_client.Read());
+    Check(StringAt(without_selector.at("data").as_object(), "path") ==
+              "Vehicle.Speed",
+          "provider subscription survives a missing selector frame");
+    Check(!ParseObject(selected_client.Request(json::serialize(json::object{
+              {"action", "unsubscribe"}, {"requestId", "gear-stream-stop"},
+              {"subscriptionId", subscription_id}}))).contains("error"),
+          "provider subscription can be stopped after losing the selector");
+
     const auto advisory_now = std::chrono::system_clock::now();
     const json::object advisory_request{
         {"decisionId", "network-fixture-only"},
@@ -656,7 +720,7 @@ int main() {
         IsUnavailable(selected2_client.Request(
             R"({"action":"get","path":"Vehicle.Speed","requestId":"new-selected-floor"})")),
         "new Unit cannot receive prior Unit cached frame");
-    Publish(store, 3, 30.0);
+    Publish(store, 10, 30.0);
     server.NotifySnapshot();
     response = ParseObject(selected2_client.Request(
         R"({"action":"get","path":"Vehicle.Speed","requestId":"new-selected-frame"})"));

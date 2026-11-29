@@ -67,16 +67,73 @@ class Carla:
         Driving = "driving"
 
     class VehicleControl:
-        def __init__(self, throttle=0.0, brake=0.0, steer=0.0):
+        def __init__(self, throttle=0.0, brake=0.0, steer=0.0, hand_brake=False, reverse=False,
+                     manual_gear_shift=False, gear=0):
             self.throttle = throttle
             self.brake = brake
             self.steer = steer
+            self.hand_brake = hand_brake
+            self.reverse = reverse
+            self.manual_gear_shift = manual_gear_shift
+            self.gear = gear
 
     class Vector3D(Vector):
         pass
 
 
 class HandoverTests(unittest.TestCase):
+    def test_manual_gear_brakes_until_stopped_and_neutral_ignores_throttle(self):
+        coast = Carla.VehicleControl()
+        throttle = Carla.VehicleControl(throttle=0.4)
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "D", "R", 5, 1)
+        self.assertEqual((gear, control.brake, control.reverse), ("D", 1.0, False))
+        control, gear = CONTROLLER.manual_gear_control(Carla, throttle, "D", "R", 0, 1)
+        self.assertEqual((gear, control.throttle, control.brake), ("D", 0.0, 1.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "D", "R", 0, 1)
+        self.assertEqual((gear, control.gear, control.reverse), ("R", -1, True))
+        control, gear = CONTROLLER.manual_gear_control(Carla, throttle, "R", "R", 0, -1)
+        self.assertEqual((gear, control.throttle, control.manual_gear_shift), ("R", 0.4, True))
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "R", "N", 0, -1)
+        self.assertEqual((gear, control.gear, control.brake), ("D", 1, 1.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "D", "N", 0, -1)
+        self.assertEqual((gear, control.gear, control.brake), ("D", 1, 1.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "D", "N", 0, 1)
+        self.assertEqual((gear, control.gear, control.reverse), ("N", 0, False))
+        control, gear = CONTROLLER.manual_gear_control(
+            Carla, coast, "D", "N", 0, -1, recovering_neutral=True
+        )
+        self.assertEqual((gear, control.gear, control.throttle, control.brake),
+                         ("N", 0, 0.0, 1.0))
+        control, gear = CONTROLLER.manual_gear_control(
+            Carla, coast, "R", "N", 2, -1, recovering_neutral=True
+        )
+        self.assertEqual((gear, control.gear, control.throttle, control.brake),
+                         ("R", -1, 0.0, 1.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, throttle, "N", "N", 0, 0)
+        self.assertEqual((gear, control.throttle, control.brake), ("N", 0.0, 1.0))
+        self.assertTrue(control.hand_brake)
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "N", "D", 0, 0)
+        self.assertEqual((gear, control.gear, control.manual_gear_shift), ("D", 1, False))
+
+    def test_park_requires_an_explicit_stopped_selection_and_holds_the_car(self):
+        coast = Carla.VehicleControl()
+        throttle = Carla.VehicleControl(throttle=0.4)
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "D", "P", 8.0, 1)
+        self.assertEqual((gear, control.brake), ("D", 1.0))
+        self.assertFalse(CONTROLLER.park_is_applied(control, 0.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, throttle, "N", "P", 0.0, 0)
+        self.assertEqual(gear, "N")
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "N", "P", 0.0, 0)
+        self.assertEqual(gear, "P")
+        self.assertTrue(CONTROLLER.park_is_applied(control, 0.0))
+        self.assertFalse(CONTROLLER.park_is_applied(control, 0.31))
+        control, gear = CONTROLLER.manual_gear_control(Carla, throttle, "P", "P", 0.0, 0)
+        self.assertEqual(gear, "P")
+        self.assertTrue(CONTROLLER.park_is_applied(control, 0.0))
+        control, gear = CONTROLLER.manual_gear_control(Carla, coast, "P", "D", 0.0, 0)
+        self.assertEqual(gear, "D")
+        self.assertFalse(CONTROLLER.park_is_applied(control, 0.0))
+
     def test_repeated_brake_after_traffic_manager_is_not_cached_away(self):
         class Blueprint:
             values = {"role_name": "", "sticky_control": "true"}

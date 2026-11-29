@@ -155,6 +155,7 @@ bool IsSelectedPlatformPath(std::string_view path) {
              "Vehicle.Chassis.Brake.PedalPosition",
              "Vehicle.Chassis.Axle.Row1.SteeringAngle",
              "Vehicle.Powertrain.Transmission.CurrentGear",
+             "Vehicle.Powertrain.Transmission.SelectedGear",
              "Vehicle.Powertrain.CombustionEngine.Speed",
              "Vehicle.CurrentLocation.Latitude",
              "Vehicle.CurrentLocation.Longitude",

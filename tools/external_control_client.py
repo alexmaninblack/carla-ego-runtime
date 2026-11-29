@@ -9,7 +9,7 @@ import socket
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
 TOOLS = Path(__file__).resolve().parent
@@ -81,7 +81,8 @@ class ControlConnection:
         self.request_sequence += 1
         return f"{prefix}-{self.request_sequence}"
 
-    def command(self, throttle: float, brake: float, steering: float) -> None:
+    def command(self, throttle: float, brake: float, steering: float,
+                *, gear: Optional[str] = None) -> None:
         self.sequence += 1
         require_ok(
             request(
@@ -95,6 +96,7 @@ class ControlConnection:
                     "throttle": throttle,
                     "brake": brake,
                     "steering": steering,
+                    **({"gear": gear} if gear is not None else {}),
                 },
             )
         )

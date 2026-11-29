@@ -366,7 +366,8 @@ SimulatorControlDecodeResult DecodeSimulatorControlRecord(
   }
 
   SimulatorControlRecord record;
-  std::array<bool, 11> seen{};
+  constexpr std::size_t kRequiredFieldCount = 11;
+  std::array<bool, kRequiredFieldCount + 1> seen{};
   auto fail = [](std::string error) {
     return SimulatorControlDecodeResult{std::nullopt, std::move(error)};
   };
@@ -396,6 +397,7 @@ SimulatorControlDecodeResult DecodeSimulatorControlRecord(
     else if (*key == "resetGeneration") field = 8;
     else if (*key == "resetInProgress") field = 9;
     else if (*key == "resetDiscontinuity") field = 10;
+    else if (*key == "selectedGear") field = kRequiredFieldCount;
     if (field == seen.size()) {
       return fail("unknown field: " + *key);
     }
@@ -480,15 +482,33 @@ SimulatorControlDecodeResult DecodeSimulatorControlRecord(
         record.reset_discontinuity = *value;
         break;
       }
+      case kRequiredFieldCount: {
+        const auto value = reader.String();
+        if (!value.has_value()) return fail("selectedGear must be P, R, N, or D");
+        if (*value == "D") record.selected_gear = 127;
+        else if (*value == "P") record.selected_gear = 126;
+        else if (*value == "N") record.selected_gear = 0;
+        else if (*value == "R") record.selected_gear = -1;
+        else return fail("selectedGear must be P, R, N, or D");
+        break;
+      }
       default: return fail("unreachable field");
     }
   }
   if (!reader.End() ||
-      std::any_of(seen.begin(), seen.end(), [](bool value) { return !value; })) {
+      std::any_of(seen.begin(), seen.begin() + kRequiredFieldCount,
+                  [](bool value) { return !value; })) {
     return fail("record is incomplete or has trailing input");
   }
   if (record.reset_in_progress && record.reset_discontinuity) {
     return fail("reset cannot be in progress and discontinuous simultaneously");
+  }
+  const bool safe_stop_park =
+      record.active_mode == SimulatorDriveMode::kSafeStop &&
+      record.selected_gear == 126;
+  if (record.selected_gear &&
+      record.active_mode != SimulatorDriveMode::kManual && !safe_stop_park) {
+    return fail("selectedGear requires Manual or Safe Stop Park");
   }
   return {record, {}};
 }
@@ -630,7 +650,8 @@ void SimulatorControlJoin::MatchAvailable() {
              control->record.control_generation,
              control->record.reset_generation,
              control->record.reset_in_progress,
-             control->record.reset_discontinuity}});
+             control->record.reset_discontinuity,
+             control->record.selected_gear}});
     control_.erase(control);
     physical = physical_.erase(physical);
     Increment(diagnostics_.records_matched);

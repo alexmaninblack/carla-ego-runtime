@@ -128,6 +128,32 @@ def blend_control(carla: Any, first: Any, second: Any, alpha: float) -> Any:
     )
 
 
+def manual_gear_control(carla: Any, requested: Any, selected: str, target: str,
+                        speed_kmh: float, observed_gear: Optional[int],
+                        *, recovering_neutral: bool = False) -> tuple[Any, str]:
+    shifting = selected != target
+    if shifting and speed_kmh <= 0.3 and requested.throttle == 0:
+        # Leaving reverse first requests forward in CARLA. Keep the
+        # brakes on until a real frame confirms that reverse is clear.
+        clearing_reverse = (selected == "R" or (observed_gear or 0) < 0)
+        selected = "D" if target in ("N", "P") and clearing_reverse and not recovering_neutral else target
+    held = selected in ("N", "P")
+    return carla.VehicleControl(
+        throttle=0.0 if shifting or held else requested.throttle,
+        brake=1.0 if shifting or held else requested.brake,
+        steer=requested.steer,
+        hand_brake=held,
+        reverse=selected == "R",
+        manual_gear_shift=selected != "D",
+        gear={"R": -1, "N": 0, "P": 0, "D": 1}[selected],
+    ), selected
+
+
+def park_is_applied(control: Any, speed_kmh: float) -> bool:
+    return (speed_kmh <= 0.3 and control.gear == 0 and control.hand_brake
+            and control.brake == 1.0 and control.throttle == 0.0)
+
+
 def configure_ego_blueprint(blueprint: Any, role_name: str) -> None:
     if blueprint is None or not all(
         blueprint.has_attribute(name) for name in ("role_name", "sticky_control")
@@ -183,6 +209,7 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
     control_config = controller_config["external_control"]
     autopilot_config = controller_config.get("autopilot")
     scenario_config = controller_config.get("scenario")
+    manual_gear_supported = getattr(arguments, "manual_gears", False)
     status: Dict[str, Any] = {
         "schema_version": 1,
         "state": "starting",
@@ -363,6 +390,7 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
             available_modes,
             orchestration_reset_supported=scenario_config is None,
             road_recovery_supported=scenario_config is None,
+            manual_gear_supported=manual_gear_supported,
         )
         server = PROTOCOL.LocalControlServer(
             arguments.socket_file,
@@ -431,6 +459,12 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
         last_safe_stop: Optional[bool] = None
         last_reason = ""
         active_mode = "safe_stop"
+        selected_gear = "D"
+        selector_position = None
+        last_observed_gear = None
+        previous_requested_gear = None
+        neutral_recovery_attempted = False
+        neutral_requested_at = None
         active_mode_generation = 0
         handover_started_at: Optional[float] = None
         handover_control = None
@@ -503,6 +537,8 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
                         float(autopilot_config["maximum_road_distance_m"]),
                         float(autopilot_config["maximum_heading_error_degrees"]),
                     )
+                    if manual_gear_supported and selected_gear == "R" and current_speed_kmh > 0.3:
+                        autopilot_unavailable = "autopilot requires a stop before leaving reverse"
             mode_changed = (
                 applied.mode != active_mode
                 or applied.mode_generation != active_mode_generation
@@ -546,6 +582,10 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
                         raise RuntimeError("autopilot mode selected without Traffic Manager")
                     handover_started_at = None
                     handover_control = None
+                    if manual_gear_supported:
+                        selected_gear = "D"
+                        selector_position = None
+                        vehicle.apply_control(carla.VehicleControl(brake=1.0))
                     vehicle.set_autopilot(True, traffic_manager_port)
                 if applied.exercise_kind is not None:
                     # Demo Control already confirmed a stopped reset frame.
@@ -710,6 +750,47 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
                     if alpha >= 1.0:
                         handover_started_at = None
                         handover_control = None
+                if manual_gear_supported:
+                    operator_command = active_mode == "manual" and applied.reason == "command"
+                    # Legacy manual commands select forward. The braked
+                    # Manual Ready has no operator selection. Safe Stop
+                    # requests Park through the same stopped-gear interlock.
+                    parking = active_mode == "safe_stop"
+                    if parking:
+                        requested = carla.VehicleControl(throttle=0.0, brake=1.0)
+                    target_gear = (applied.gear or "D") if operator_command else ("P" if parking else "N")
+                    can_shift = current_speed_kmh <= 0.3 and requested.throttle == 0
+                    if not operator_command:
+                        selector_position = None
+                    elif can_shift:
+                        selector_position = target_gear
+                    requested, selected_gear = manual_gear_control(
+                        carla, requested, selected_gear, target_gear,
+                        current_speed_kmh, last_observed_gear
+                    )
+                    if selected_gear != previous_requested_gear:
+                        emit("manual_gear_requested", selected=selected_gear,
+                             target=target_gear, observed=last_observed_gear)
+                        previous_requested_gear = selected_gear
+                    if target_gear not in ("N", "P") or not can_shift or last_observed_gear in (None, 0):
+                        neutral_requested_at = None
+                        neutral_recovery_attempted = False
+                    elif neutral_requested_at is None and not neutral_recovery_attempted:
+                        neutral_requested_at = now
+                    if (neutral_requested_at is not None and now - neutral_requested_at >= 0.6
+                            and requested.brake == 1.0):
+                        # HACK: Chaos may retain R during the braked R-to-N
+                        # transition. Reapply the stopped actor's own physics
+                        # once, then request neutral with the brake still on.
+                        # Remove when CARLA applies neutral reliably at rest.
+                        vehicle.apply_physics_control(vehicle.get_physics_control())
+                        requested, selected_gear = manual_gear_control(
+                            carla, requested, selected_gear, target_gear, current_speed_kmh,
+                            last_observed_gear, recovering_neutral=True
+                        )
+                        neutral_requested_at = None
+                        neutral_recovery_attempted = True
+                        emit("manual_neutral_physics_refreshed")
                 vehicle.apply_control(requested)
             if applied.safe_stop != last_safe_stop or applied.reason != last_reason:
                 emit(
@@ -741,14 +822,6 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
                     pending_facts_transition[0],
                     reset_completed=pending_facts_transition[1],
                 )
-            facts_sender.send(
-                facts_state.completed_frame(
-                    run_id=arguments.run_id,
-                    ego_actor_id=int(vehicle.id),
-                    frame_id=completed_frame_id,
-                    simulation_time=float(completed_snapshot.timestamp.elapsed_seconds),
-                )
-            )
             frame_count += 1
             location = vehicle.get_location()
             total_distance_m += math.sqrt(
@@ -761,6 +834,31 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
             current_speed_kmh = 3.6 * math.sqrt(
                 velocity.x**2 + velocity.y**2 + velocity.z**2
             )
+            completed_control = vehicle.get_control()
+            if manual_gear_supported:
+                observed_gear = int(completed_control.gear)
+                if observed_gear != last_observed_gear:
+                    emit("manual_gear_observed", frame=completed_frame_id,
+                         selected=selected_gear, gear=observed_gear,
+                         speed_kmh=round(current_speed_kmh, 3))
+                    last_observed_gear = observed_gear
+            if active_mode != "manual":
+                selector_position = None
+            frame_selector = selector_position
+            if (manual_gear_supported and active_mode == "safe_stop" and applied.exercise_kind is None
+                    and selected_gear == "P"):
+                frame_selector = "P"
+            if frame_selector == "P" and not park_is_applied(completed_control, current_speed_kmh):
+                frame_selector = None
+            facts_sender.send(
+                facts_state.completed_frame(
+                    run_id=arguments.run_id,
+                    ego_actor_id=int(vehicle.id),
+                    frame_id=completed_frame_id,
+                    simulation_time=float(completed_snapshot.timestamp.elapsed_seconds),
+                    selected_gear=frame_selector,
+                )
+            )
             maximum_speed_kmh = max(maximum_speed_kmh, current_speed_kmh)
             road_ready = False
             if control_state.reset_placement_pending():
@@ -771,7 +869,7 @@ def run_controller(arguments: argparse.Namespace, config: Dict[str, Any]) -> int
                 simulation_time=float(completed_snapshot.timestamp.elapsed_seconds),
                 active_mode=active_mode, control_generation=facts_state.control_generation,
                 reset_generation=facts_state.reset_generation, speed_kmh=current_speed_kmh,
-                brake=float(vehicle.get_control().brake),road_ready=road_ready)
+                brake=float(completed_control.brake),road_ready=road_ready)
             if (
                 active_mode == "scenario"
                 and scenario_config is not None
@@ -999,6 +1097,8 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--until-stopped", action="store_true",
                         help="interactive session: no duration cap; explicit stop and safety timeouts remain active")
+    parser.add_argument("--manual-gears", action="store_true",
+                        help="enable D/N/R selection in the simulation-only manual mode")
     return parser.parse_args()
 
 

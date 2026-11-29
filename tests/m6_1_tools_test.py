@@ -71,7 +71,7 @@ class M61ToolTests(unittest.TestCase):
 
     def test_status_and_actions_use_centered_card_text(self):
         source = (REPOSITORY / "tools" / "KeyboardControl.swift").read_text()
-        self.assertIn("centeredText(statusDetail", source)
+        self.assertIn("centeredText(status,", source)
         self.assertIn("centeredText(title, in: rect", source)
 
     def test_live_handover_ui_has_explicit_modes_and_hybrid_scenario(self):

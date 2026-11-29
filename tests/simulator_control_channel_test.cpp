@@ -92,7 +92,30 @@ void CheckDecoder() {
           "closed drive mode is decoded");
     Check(valid.record->reset_discontinuity,
           "reset discontinuity is decoded");
+    Check(!valid.record->selected_gear, "legacy frames omit selector position");
   }
+  auto with_selector = Payload();
+  with_selector.replace(with_selector.find("SCENARIO"), 8, "MANUAL");
+  with_selector.replace(with_selector.size() - 1, 1, ",\"selectedGear\":\"N\"}");
+  const auto neutral = DecodeSimulatorControlRecord(with_selector);
+  Check(neutral.record && neutral.record->selected_gear == 0,
+        "manual neutral is a valid nonmissing selection");
+  auto park_selector = with_selector;
+  park_selector.replace(park_selector.size() - 3, 1, "P");
+  const auto park = DecodeSimulatorControlRecord(park_selector);
+  Check(park.record && park.record->selected_gear == 126,
+        "explicit manual Park is preserved as the VSS value");
+  park_selector.replace(park_selector.find("MANUAL"), 6, "SAFE_STOP");
+  const auto stopped = DecodeSimulatorControlRecord(park_selector);
+  Check(stopped.record && stopped.record->selected_gear == 126,
+        "Safe Stop Park is preserved as the VSS value");
+  park_selector.replace(park_selector.size() - 3, 1, "N");
+  Check(!DecodeSimulatorControlRecord(park_selector).record,
+        "Safe Stop does not accept Neutral as a selector");
+  auto invalid_selector = with_selector;
+  invalid_selector.replace(invalid_selector.size() - 3, 1, "X");
+  Check(!DecodeSimulatorControlRecord(invalid_selector).record,
+        "unknown selector position is rejected");
 
   for (const auto &invalid : {
            std::string{},
